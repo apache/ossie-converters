@@ -18,6 +18,7 @@
 """Compile a grouped AGG query over two exported dataset views to PrestoDB."""
 
 from dataclasses import dataclass
+from functools import cache
 
 import sqlglot
 from ossie.models import OssieDataset, OssieSemanticModel
@@ -157,7 +158,7 @@ def _portable_field_key(name: str) -> str:
     return model_name(name)
 
 
-def _metric(ref, owner):
+def _metric(ref, owner, portable_key):
     matches = [m for m in owner.dataset.metrics or () if model_name(m.name).lower() == ref.name.lower()]
     if len(matches) != 1:
         raise QueryError(f"unknown or ambiguous dataset metric {ref.sql()}")
@@ -180,7 +181,7 @@ def _metric(ref, owner):
     name = arg.name
     if dialect == "OSSIE_SQL_2026":
         key = name if arg.this.quoted else name.upper()
-        fields = [f for f in owner.dataset.fields or () if _portable_field_key(f.name) == key]
+        fields = [f for f in owner.dataset.fields or () if portable_key(f.name) == key]
         if not fields:
             raise QueryError(f"{ref.sql()}: unknown field {arg.sql()}")
         if len(fields) > 1:
@@ -233,6 +234,9 @@ def _compile(model, select, prefix):
     owners = {}
     outputs = []
     names = set()
+    # Share normalization across metrics and aliases for this query only.
+    # Field matching still belongs to the measure's dataset.
+    portable_key = cache(_portable_field_key)
     for item in select.expressions:
         expr = item.unalias()
         name = item.alias_or_name
@@ -250,7 +254,7 @@ def _compile(model, select, prefix):
             _only(expr, "this")
             ref = expr.this
             rel = _owner(ref, relations)
-            metric, aggregate, value = _metric(ref, rel)
+            metric, aggregate, value = _metric(ref, rel, portable_key)
             marker = owners.setdefault(rel.alias.lower(), f"take{len(owners)}")
             operand = "*"
             if value:

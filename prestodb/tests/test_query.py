@@ -15,9 +15,11 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from collections import Counter
 from pathlib import Path
 
 import pytest
+import sqlglot
 import yaml
 from ossie.models import OssieSemanticModel
 from ossie_prestodb.cli import main
@@ -166,6 +168,55 @@ def test_portable_metric_rejects_mismatched_quoted_field(formula, field_name):
 def test_metric_binds_the_declared_view_column(expression, field_name, expected):
     sql = _compile_salary_metric(expression, field_name)
     assert f'"e".{expected} AS v0' in sql
+
+
+@pytest.fixture
+def field_parses(monkeypatch):
+    calls = Counter()
+    original = sqlglot.parse_one
+
+    def record(sql, *args, **kwargs):
+        if kwargs.get("into") is sqlglot.exp.Condition:
+            calls[sql] += 1
+        return original(sql, *args, **kwargs)
+
+    monkeypatch.setattr(sqlglot, "parse_one", record)
+    return calls
+
+
+def test_portable_field_names_are_parsed_once_per_query(field_parses):
+    model = OssieSemanticModel.from_ossie_yaml(SCOTT.read_text(encoding="utf-8"))
+    join = "FROM scott_model.emp e JOIN scott_model.emp m ON e.mgr = m.empno"
+    measures = "AGG(e.sum_sal) AS pay, AGG(e.comm_count) AS commissions, AGG(m.sum_sal) AS manager_pay"
+    sql = compile_query(model, f"SELECT {measures} {join}", "memory", "analytics")
+    assert '"e"."sal" AS v0' in sql and '"e"."comm" AS v1' in sql and '"m"."sal" AS v2' in sql
+    assert field_parses["x.sal"] == field_parses["x.comm"] == 1
+
+    with pytest.raises(ValueError, match="e.avg_sal"):
+        compile_query(model, f"SELECT {measures}, AGG(e.avg_sal) AS bad {join}", "memory", "analytics")
+    assert field_parses["x.sal"] == field_parses["x.comm"] == 2
+    assert compile_query(model, f"SELECT {measures} {join}", "memory", "analytics") == sql
+    assert field_parses["x.sal"] == field_parses["x.comm"] == 3
+
+
+def test_portable_field_cache_preserves_spelling_and_dataset_scope():
+    doc = yaml.safe_load(SCOTT.read_text(encoding="utf-8"))
+    for dataset, name in [("emp", "Net Pay"), ("dept", "NET PAY")]:
+        ds = next(ds for ds in doc["datasets"] if ds["name"] == dataset)
+        ds["fields"].append({"name": name, "expression": {"sql": "deptno"}})
+        ds["metrics"].append({"name": "total", "expression": {"sql": f'SUM("{name}")'}})
+    model = OssieSemanticModel.model_validate(doc)
+    sql = compile_query(model, f"SELECT AGG(e.total) AS a, AGG(d.total) AS b {JOIN}", "memory", "s")
+    assert '"e"."Net Pay" AS v0' in sql
+    assert '"d"."NET PAY" AS v1' in sql
+
+
+def test_count_star_and_ansi_skip_portable_field_lookup(field_parses):
+    model = OssieSemanticModel.from_ossie_yaml(SCOTT.read_text(encoding="utf-8"))
+    assert "COUNT(*) FILTER" in compile_query(model, f"SELECT {COUNT} {JOIN}", "memory", "s")
+    ansi = {"dialect": "ANSI_SQL", "expression": 'SUM("SaL")'}
+    assert '"e"."sal" AS v0' in _compile_salary_metric({"nonportable_dialects": [ansi]}, "sal")
+    assert not field_parses
 
 
 def test_ambiguous_metric_is_not_resolved_by_order():
