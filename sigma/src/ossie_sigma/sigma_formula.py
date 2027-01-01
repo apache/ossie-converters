@@ -765,8 +765,11 @@ def sql_to_sigma_formula(
 
     # SQLGlot represents INTERVAL -7 DAY as a string literal in these dialects.
     # Keep that exception local to interval syntax, including nested calls.
-    if isinstance(Dialect.get_or_raise(dialect), (BigQuery, MySQL)):
-        for call in tree.find_all(exp.DateAdd, exp.TimestampAdd):
+    # MySQL TIMESTAMPADD takes a plain amount, not an INTERVAL.
+    reader = Dialect.get_or_raise(dialect)
+    if isinstance(reader, (BigQuery, MySQL)):
+        interval_calls = (exp.DateAdd, exp.TimestampAdd) if isinstance(reader, BigQuery) else (exp.DateAdd,)
+        for call in tree.find_all(*interval_calls):
             if isinstance(call.expression, exp.Literal) and call.expression.is_string:
                 call.expression.meta["sigma_interval_amount"] = True
 

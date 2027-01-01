@@ -64,6 +64,12 @@ def test_dateadd_qualifies_a_warehouse_column_named_like_its_part(dialect):
     assert element["columns"][0]["formula"] == 'DateAdd("day", 7, [dim_date_vw/day])'
 
 
+def test_bigquery_timestamp_interval_keeps_its_amount_and_column():
+    model = _model("TIMESTAMP_ADD(calendar_alias.day, INTERVAL -7 DAY)", "BIGQUERY")
+    element = _element(_export(model))
+    assert element["columns"][0]["formula"] == 'DateAdd("day", -7, [dim_date_vw/day])'
+
+
 def test_dateadd_with_a_text_amount_keeps_only_the_native_formula():
     spec = _export(_model())
     formula = 'DateAdd("day", "7", [dim_date_vw/order_date])'

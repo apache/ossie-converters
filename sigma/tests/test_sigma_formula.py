@@ -336,6 +336,29 @@ def test_dateadd_round_trips_through_bigquery(amount):
     assert sql_to_sigma_formula(sql, dialect="bigquery") == formula
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "TIMESTAMPADD(DAY, '7', d)",
+        "MAX(TIMESTAMPADD(DAY, '-007', d))",
+        "DATE_ADD(TIMESTAMPADD(DAY, '0', d), INTERVAL 1 DAY)",
+        "TIMESTAMPADD(DAY, '7', DATE_ADD(d, INTERVAL -1 DAY))",
+    ],
+)
+def test_mysql_timestampadd_rejects_text_even_next_to_an_interval(sql):
+    assert sql_to_sigma_formula(sql, dialect="mysql") is None
+
+
+def test_mysql_timestampadd_preserves_an_integer_next_to_an_interval():
+    sql = "TIMESTAMPADD(DAY, 7, DATE_ADD(d, INTERVAL -1 DAY))"
+    assert sql_to_sigma_formula(sql, dialect="mysql") == 'DateAdd("day", 7, DateAdd("day", -1, [d]))'
+
+
+def test_bigquery_timestamp_add_preserves_a_nested_interval():
+    sql = "MAX(TIMESTAMP_ADD(d, INTERVAL -7 DAY))"
+    assert sql_to_sigma_formula(sql, dialect="bigquery") == 'Max(DateAdd("day", -7, [d]))'
+
+
 @pytest.mark.parametrize("dialect", ["bigquery", "mysql"])
 def test_nested_dateadd_keeps_a_negative_interval(dialect):
     sql = "MAX(DATE_ADD(d, INTERVAL -7 DAY))"
