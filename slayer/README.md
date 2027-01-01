@@ -43,4 +43,5 @@ uv run pytest
 ```
 
 The tests round-trip the core TPC-DS and Flights examples from the `ossie` submodule and check that every dataset,
-field, metric and relationship comes back under the same name.
+field, metric and relationship comes back under the same name. A separate example checks that two fields can
+share a `display_name` while a metric still references the intended field by its technical name.

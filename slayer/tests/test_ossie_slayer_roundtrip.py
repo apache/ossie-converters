@@ -39,11 +39,47 @@ def _names(document: dict) -> dict[str, list]:
     }
 
 
-@pytest.mark.parametrize("example", EXAMPLES)
-def test_roundtrip_keeps_every_named_element(tmp_path: Path, example: str) -> None:
-    source = ROOT / example
-    output = tmp_path / "out.yaml"
+def _roundtrip(source: Path, output: Path) -> dict:
     slayer = shutil.which("slayer")
     assert slayer is not None, "run inside the converter's uv environment"
     subprocess.run([slayer, "ossie-roundtrip", str(source), str(output)], check=True)
-    assert _names(yaml.safe_load(output.read_text())) == _names(yaml.safe_load(source.read_text()))
+    return yaml.safe_load(output.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("example", EXAMPLES)
+def test_roundtrip_keeps_every_named_element(tmp_path: Path, example: str) -> None:
+    source = ROOT / example
+    result = _roundtrip(source, tmp_path / "out.yaml")
+    assert _names(result) == _names(yaml.safe_load(source.read_text(encoding="utf-8")))
+
+
+def test_shared_display_names_preserve_metric_binding(tmp_path: Path) -> None:
+    source = tmp_path / "shop.yaml"
+    source.write_text(
+        """\
+version: 0.3.0.dev0
+name: shop
+datasets:
+  - name: orders
+    source: shop.public.orders
+    fields:
+      - {name: ordered, display_name: 數量, expression: {sql: ordered}}
+      - {name: shipped, display_name: 數量, expression: {sql: shipped}}
+metrics:
+  - name: total
+    display_name: Shipped
+    expression: {sql: SUM(orders.shipped)}
+""",
+        encoding="utf-8",
+    )
+    result = _roundtrip(source, tmp_path / "out.yaml")
+    (dataset,) = result["datasets"]
+    assert dataset["name"] == "orders"
+    assert sorted(
+        (field["name"], field["display_name"], field["expression"]["sql"])
+        for field in dataset["fields"]
+    ) == [("ordered", "數量", "ordered"), ("shipped", "數量", "shipped")]
+    (metric,) = result["metrics"]
+    assert metric["name"] == "total"
+    assert metric["display_name"] == "Shipped"
+    assert metric["expression"]["sql"] == "SUM(orders.shipped)"
