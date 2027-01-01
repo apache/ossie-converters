@@ -19,6 +19,7 @@
 
 import argparse
 import os
+import stat
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -69,6 +70,13 @@ def main(argv=None):
         with TemporaryDirectory(dir=args.output.parent) as directory:
             staging = Path(directory) / "views.sql"
             staging.write_text(sql, encoding="utf-8")
+            try:
+                mode = args.output.lstat().st_mode
+            except FileNotFoundError:
+                pass  # New outputs keep the permissions set by the umask.
+            else:
+                if stat.S_ISREG(mode):
+                    staging.chmod(mode & 0o777)
             os.replace(staging, args.output)
     except (OSError, ValueError, yaml.YAMLError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")

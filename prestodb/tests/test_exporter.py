@@ -15,6 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -213,7 +215,37 @@ def test_source_binding(source, expected):
     )
     assert f"FROM {expected};" in result.ddl
     assert 'CREATE VIEW "lake.house"."publish"."Order"' in result.ddl
-    assert '"select" + COALESCE("discount", 0) AS "Net ""value"""' in result.ddl
+    assert '"select" + COALESCE("discount", 0) AS ' in result.ddl
+    view = sqlglot.parse_one(result.ddl, read="presto")
+    assert view.expression.expressions[0].alias == '"Net ""value"""'
+
+
+def test_stored_quotes_survive_view_and_type_check_binding():
+    doc = _model()
+    dataset = doc["datasets"][0]
+    dataset.update(
+        name='"orders"',
+        source='"orders"',
+        fields=[
+            {"name": name, "datatype": "Decimal", "expression": {"sql": sql}}
+            for name, sql in [("Bill", "a"), ('"Bill"', "b"), ('"open', "c")]
+        ],
+    )
+    model = OssieSemanticModel.model_validate(doc)
+    view = sqlglot.parse_one(export_views(model, "memory", "publish").ddl, read="presto")
+    assert view.this.name == '"orders"'
+    assert view.expression.args["from_"].this.name == "orders"
+    expected = ["Bill", '"Bill"', '"open']
+    assert [col.alias for col in view.expression.expressions] == expected
+    checks = export_views(model, "memory", "publish", check_types=True).ddl
+    check = sqlglot.parse_one(checks, read="presto")
+    assert [col.alias for col in check.expressions] == expected
+    assert [col.alias for col in check.args["joins"][0].this.this.expressions] == expected
+    assert 'types."""Bill"""' in checks
+
+    dataset["source"] = {"kind": "table", "identifier": ['"orders"']}
+    with pytest.raises(ValueError, match="collides"):
+        project(doc)
 
 
 @pytest.mark.parametrize(
@@ -362,19 +394,61 @@ def test_failed_cli_preserves_input_and_previous_output(tmp_path, capsys, failur
     assert set(tmp_path.iterdir()) == {src, out}
 
 
-def test_output_write_failure_leaves_previous_file(tmp_path, monkeypatch):
-    import os
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX permission bits")
+@pytest.mark.parametrize("mode", [None, 0o600, 0o640, 0o660, 0o750])
+def test_output_permissions_at_publication(tmp_path, monkeypatch, mode):
+    source, dest = tmp_path / "model.yaml", tmp_path / "view.sql"
+    _write(source, _model(), "utf-8")
+    if mode is not None:
+        dest.write_bytes(b"private")
+        dest.chmod(mode)
+    expected = 0o644 if mode is None else mode
+    replace = os.replace
 
+    def publish(staging, output):
+        assert stat.S_IMODE(staging.stat().st_mode) == expected
+        replace(staging, output)
+
+    monkeypatch.setattr(os, "replace", publish)
+    previous = os.umask(0o022)
+    try:
+        assert main(["-i", str(source), "-o", str(dest), "--catalog", "memory", "--schema", "publish"]) == 0
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(dest.stat().st_mode) == expected
+    assert dest.read_text(encoding="utf-8") == project(_model()).ddl
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX symlinks and permission bits")
+def test_replacing_output_symlink_does_not_copy_its_targets_mode(tmp_path):
+    source, dest, target = tmp_path / "model.yaml", tmp_path / "view.sql", tmp_path / "other"
+    _write(source, _model(), "utf-8")
+    target.write_bytes(b"unrelated")
+    target.chmod(0o666)
+    dest.symlink_to(target)
+    previous = os.umask(0o077)
+    try:
+        assert main(["-i", str(source), "-o", str(dest), "--catalog", "memory", "--schema", "publish"]) == 0
+    finally:
+        os.umask(previous)
+    assert not dest.is_symlink()
+    assert stat.S_IMODE(dest.stat().st_mode) == 0o600
+    assert target.read_bytes() == b"unrelated"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o666
+
+
+@pytest.mark.parametrize("operation", ["chmod", "replace"])
+def test_output_write_failure_leaves_previous_file(tmp_path, monkeypatch, operation):
     source, dest = tmp_path / "model.yaml", tmp_path / "view.sql"
     _write(source, _model(), "utf-8")
     dest.write_bytes(b"prior output")
 
-    def fail_replace(*args):
+    def fail_publish(*args, **kwargs):
         raise OSError("destination unavailable")
 
     args = ["-i", str(source), "-o", str(dest), "--catalog", "memory", "--schema", "publish"]
     with monkeypatch.context() as patch:
-        patch.setattr(os, "replace", fail_replace)
+        patch.setattr(os, operation, fail_publish)
         with pytest.raises(SystemExit) as error:
             main(args)
     assert error.value.code == 1

@@ -58,12 +58,11 @@ def quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def model_name(name: str) -> str:
-    if name.startswith('"'):
-        if not re.fullmatch(r'"(?:[^"]|"")+"', name):
-            raise ValueError(f"invalid delimited identifier {name!r}")
-        return name[1:-1].replace('""', '"')
-    return name
+def _source_part(part: str) -> str:
+    delimiter = part[0]
+    if delimiter in ('"', "`"):
+        return part[1:-1].replace(delimiter * 2, delimiter)
+    return part
 
 
 def source_name(source: OssieSource, catalog: str, schema: str) -> tuple[str, ...]:
@@ -72,10 +71,7 @@ def source_name(source: OssieSource, catalog: str, schema: str) -> tuple[str, ..
         if not TABLE.fullmatch(source):
             raise ValueError(f"expected a one- to three-part table name, got {source!r}")
         # Some shared vendor fixtures delimit physical source parts with backticks.
-        parts = tuple(
-            part[1:-1].replace("``", "`") if part.startswith("`") else model_name(part)
-            for part in re.findall(PART, source)
-        )
+        parts = tuple(_source_part(part) for part in re.findall(PART, source))
     elif isinstance(source, OssieTableSource):
         # Stored names already have boundaries. Dots and quotes are literal.
         parts = tuple(source.identifier)
@@ -180,7 +176,7 @@ def export_views(
     statements = []
     notes = []
     for dataset in model.datasets:
-        name = model_name(dataset.name)
+        name = dataset.name
         target = (catalog.lower(), schema.lower(), name.lower())
         if target in targets:
             raise ValueError(f"duplicate target view {name!r}")
@@ -202,7 +198,7 @@ def export_views(
         typed_columns = []
         aliases = set()
         for field in dataset.fields:
-            alias = model_name(field.name)
+            alias = field.name
             if alias.lower() in aliases:
                 raise ValueError(f"{dataset.name}: duplicate output column {alias!r}")
             aliases.add(alias.lower())

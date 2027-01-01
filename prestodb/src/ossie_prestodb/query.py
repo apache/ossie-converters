@@ -19,6 +19,7 @@
 
 from dataclasses import dataclass
 from functools import cache
+from unicodedata import category
 
 import sqlglot
 from ossie.models import OssieDataset, OssieSemanticModel
@@ -26,7 +27,7 @@ from sqlglot import exp
 from sqlglot.dialects.presto import Presto
 from sqlglot.errors import SqlglotError
 
-from .exporter import exact_decimal, model_name, quote, select_sql
+from .exporter import exact_decimal, quote, select_sql
 
 
 class _OssieQuery(Presto):
@@ -48,10 +49,9 @@ def _only(node, *allowed):
 def _index(names):
     result = {}
     for name in names:
-        actual = model_name(name)
-        if actual.lower() in result:
+        if name.lower() in result:
             raise QueryError(f"ambiguous model name {name!r}")
-        result[actual.lower()] = actual
+        result[name.lower()] = name
     return result
 
 
@@ -69,7 +69,7 @@ class Relation:
     def keys(self):
         if not self.dataset.primary_key:
             raise QueryError(f"measure source {self.dataset.name} needs a declared primary key")
-        return [self.column(model_name(key)) for key in self.dataset.primary_key]
+        return [self.column(key) for key in self.dataset.primary_key]
 
     def size_column(self):
         name = "_ossie_key_count"
@@ -78,7 +78,7 @@ class Relation:
         return name
 
     def source(self, prefix, measured):
-        table = f"{prefix}.{quote(model_name(self.dataset.name))}"
+        table = f"{prefix}.{quote(self.dataset.name)}"
         if measured:
             keys = ", ".join(self.keys())
             # Count before the join so a broken source key is distinguishable
@@ -109,9 +109,9 @@ def _relation(table, model):
     _only(table, "this", "db", "alias")
     if table.args.get("alias"):
         _only(table.args["alias"], "this")
-    if table.db.lower() != model_name(model.name).lower():
+    if table.db.lower() != model.name.lower():
         raise QueryError(f"expected dataset in model {model.name!r}")
-    found = [ds for ds in model.datasets if model_name(ds.name).lower() == table.name.lower()]
+    found = [ds for ds in model.datasets if ds.name.lower() == table.name.lower()]
     if len(found) != 1:
         raise QueryError(f"unknown or ambiguous dataset {table.name!r}")
     ds = found[0]
@@ -140,26 +140,24 @@ def _condition(node, relations):
     return f"{lhs.column(left.name)} = {rhs.column(right.name)}"
 
 
+# OssieExpression.g4 IDENTIFIER. SQL parser keywords and token boundaries
+# do not determine whether a stored name is a regular Ossie identifier.
+_LETTERS = {"Lu", "Ll", "Lt", "Lm", "Lo"}
+_CONTINUATION = _LETTERS | {"Mn", "Mc", "Nd"}
+
+
+def _is_regular(name: str) -> bool:
+    if not name or (name[0] != "_" and category(name[0]) not in _LETTERS):
+        return False
+    return all(char in "_$" or category(char) in _CONTINUATION for char in name[1:])
+
+
 def _portable_field_key(name: str) -> str:
-    # Use Core's regular-name test. For explicitly delimited declarations,
-    # unescape the identifier just as the view exporter does.
-    try:
-        column = sqlglot.parse_one(f"x.{name}", into=exp.Condition)
-    except SqlglotError:
-        return model_name(name)
-    if (
-        isinstance(column, exp.Column)
-        and len(column.parts) == 2
-        and isinstance(column.this, exp.Identifier)
-        and not column.this.quoted
-        and column.name == name
-    ):
-        return name.upper()
-    return model_name(name)
+    return name.upper() if _is_regular(name) else name
 
 
 def _metric(ref, owner, portable_key):
-    matches = [m for m in owner.dataset.metrics or () if model_name(m.name).lower() == ref.name.lower()]
+    matches = [m for m in owner.dataset.metrics or () if m.name.lower() == ref.name.lower()]
     if len(matches) != 1:
         raise QueryError(f"unknown or ambiguous dataset metric {ref.sql()}")
     metric = matches[0]
@@ -180,13 +178,15 @@ def _metric(ref, owner, portable_key):
         raise QueryError(f"{ref.sql()}: expected an unqualified declared field in the aggregate")
     name = arg.name
     if dialect == "OSSIE_SQL_2026":
+        if not arg.this.quoted and not _is_regular(name):
+            raise QueryError(f"{ref.sql()}: expected a regular or quoted field name in the aggregate")
         key = name if arg.this.quoted else name.upper()
         fields = [f for f in owner.dataset.fields or () if portable_key(f.name) == key]
         if not fields:
             raise QueryError(f"{ref.sql()}: unknown field {arg.sql()}")
         if len(fields) > 1:
             raise QueryError(f"{ref.sql()}: ambiguous field {arg.sql()}")
-        name = model_name(fields[0].name)
+        name = fields[0].name
     return metric, formula.sql_name(), owner.column(name)
 
 

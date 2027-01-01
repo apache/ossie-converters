@@ -52,11 +52,16 @@ error and retains its definition.
 The CLI reports the expression source for every projected field. Unsupported
 expressions, datasets without fields, SQL-query sources, duplicate targets, and
 collisions between any generated view and any input table abort the export.
-A failed conversion preserves an existing output file. The CLI writes SQL
-to disk. Deployment and transaction behavior depend on the SQL client and
-connector that execute the statements.
+A failed conversion preserves an existing output file. On POSIX, replacing a
+regular output file preserves its read, write and execute permissions. New
+files use the process umask. Deployment and transaction behavior depend on
+the SQL client and connector that execute the statements.
 
 ## Table sources
+
+Model names are stored literally. For example, a field named `Bill` and one
+whose name includes the quotes in `"Bill"` yield distinct SQL aliases,
+`"Bill"` and `"""Bill"""`.
 
 For a string such as `schema_a.customer`, dots separate names. Use double
 quotes around a name containing spaces or dots, and double any embedded
@@ -155,6 +160,11 @@ metrics may use `COUNT(*)`, `COUNT(field)` or `SUM(field)`. The compiler rejects
 other shapes, including raw aggregates, WHERE, additional joins, HAVING,
 distinct aggregates and model-scoped formulas. Dataset views expose rows; a
 user writing their own JOIN and SUM remains responsible for its grain.
+
+In portable metrics, regular field names follow the Ossie identifier grammar
+and fold to uppercase. Quoted references match the normalized name exactly.
+For example, use `SUM("SELECT")` for a field named `select` and `SUM("$price")`
+for `$price`, since a dollar sign cannot start a regular identifier.
 
 The live suite reads the original B04, B05, B10 and B11 query fixtures and
 compares all result rows with their published expectations. Additional fixtures

@@ -480,6 +480,32 @@ def test_self_join_uses_each_alias_key_and_logical_fields(database, tmp_path, st
     ]
 
 
+def test_stored_quotes_and_portable_names_survive_deployment(database, tmp_path):
+    query, schema = database
+    raw = f"memory.{schema}.raw_orders"
+    query(f"CREATE TABLE {raw} AS SELECT 1 AS k, 10 AS a, 17 AS b, 23 AS c, 31 AS d")
+    fields = {'"id"': "k", "Bill": "a", '"Bill"': "b", "$price": "c", "select": "d"}
+    dataset = {
+        "name": '"orders"',
+        "source": raw,
+        "primary_key": ['"id"'],
+        "fields": [{"name": name, "expression": {"sql": sql}} for name, sql in fields.items()],
+        "metrics": [
+            {"name": '"total"', "expression": {"sql": 'SUM("""Bill""")'}},
+            {"name": "total", "expression": {"sql": "SUM(Bill)"}},
+            {"name": "price", "expression": {"sql": 'SUM("$price")'}},
+            {"name": "chosen", "expression": {"sql": 'SUM("SELECT")'}},
+        ],
+    }
+    model = {"name": "demo", "version": "0.3.0.dev0", "datasets": [dataset]}
+    deploy_model(query, tmp_path, model, schema)
+    statement = (
+        'SELECT AGG(a."""total""") AS x, AGG(a.total) AS y, AGG(b.price) AS p, AGG(b.chosen) AS s '
+        'FROM demo."""orders""" a JOIN demo."""orders""" b ON a."""id""" = b."""id"""'
+    )
+    assert metric_query(query, tmp_path, model, schema, statement) == [[17, 10, 23, 31]]
+
+
 def test_joined_sum_keys_outer_groups_and_bad_data(database, tmp_path):
     query, schema = database
     db = f"memory.{schema}"

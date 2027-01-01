@@ -19,9 +19,9 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
-import sqlglot
 import yaml
 from ossie.models import OssieSemanticModel
+from ossie_prestodb import query as query_module
 from ossie_prestodb.cli import main
 from ossie_prestodb.query import compile_query
 
@@ -136,11 +136,14 @@ def _compile_salary_metric(expression, field_name):
         ('SUM("sal")', "sal"),
         ('COUNT("SaL")', "sal"),
         ('SUM("NET PAY")', "Net Pay"),
-        ('SUM("$price")', "$price"),
+        ('SUM("$PRICE")', "$price"),
+        ('SUM("a$b")', "a$b"),
+        ('SUM("région")', "région"),
         ('SUM("e\u0301")', "e\u0301"),
-        ('SUM("SELECT")', "select"),
+        ('SUM("select")', "select"),
         ('SUM("A.B")', "a.b"),
         ('SUM("BILL")', '"Bill"'),
+        ('SUM("Bill")', '"Bill"'),
     ],
 )
 def test_portable_metric_rejects_mismatched_quoted_field(formula, field_name):
@@ -155,13 +158,19 @@ def test_portable_metric_rejects_mismatched_quoted_field(formula, field_name):
         ({"sql": 'SUM("SAL")'}, "Sal", '"Sal"'),
         ({"sql": 'COUNT("Net Pay")'}, "Net Pay", '"Net Pay"'),
         ({"sql": 'SUM("Net ""Pay""")'}, 'Net "Pay"', '"Net ""Pay"""'),
-        ({"sql": 'SUM("$PRICE")'}, "$price", '"$price"'),
+        ({"sql": 'SUM("$price")'}, "$price", '"$price"'),
+        ({"sql": 'SUM("A$B")'}, "a$b", '"a$b"'),
+        ({"sql": 'SUM("RÉGION")'}, "région", '"région"'),
+        ({"sql": 'SUM("_A٣")'}, "_a٣", '"_a٣"'),
+        ({"sql": 'SUM("٣a")'}, "٣a", '"٣a"'),
+        ({"sql": 'SUM("A\u0903")'}, "a\u0903", '"a\u0903"'),
+        ({"sql": 'SUM("a²")'}, "a²", '"a²"'),
         ({"sql": 'SUM("E\u0301")'}, "e\u0301", '"e\u0301"'),
         ({"sql": 'SUM("a.b")'}, "a.b", '"a.b"'),
-        ({"sql": 'SUM("select")'}, "select", '"select"'),
+        ({"sql": 'SUM("SELECT")'}, "select", '"select"'),
         ({"sql": 'SUM("name /*note*/")'}, "name /*note*/", '"name /*note*/"'),
-        ({"sql": 'SUM("Bill")'}, '"Bill"', '"Bill"'),
-        ({"sql": 'SUM("Net ""Pay""")'}, '"Net ""Pay"""', '"Net ""Pay"""'),
+        ({"sql": 'SUM("""Bill""")'}, '"Bill"', '"""Bill"""'),
+        ({"sql": 'SUM("""Net """"Pay""""""")'}, '"Net ""Pay"""', '"""Net """"Pay"""""""'),
         ({"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": 'SUM("SaL")'}]}, "sal", '"sal"'),
     ],
 )
@@ -170,33 +179,68 @@ def test_metric_binds_the_declared_view_column(expression, field_name, expected)
     assert f'"e".{expected} AS v0' in sql
 
 
+@pytest.mark.parametrize("name", ["$PRICE", "٣A", "A²"])
+def test_irregular_portable_field_reference_needs_quotes(name):
+    with pytest.raises(ValueError, match="e.sum_sal: expected a regular or quoted"):
+        _compile_salary_metric({"sql": f"SUM({name})"}, name)
+
+
+def test_stored_quotes_in_model_dataset_key_and_metric():
+    dataset = {
+        "name": '"orders"',
+        "source": "raw",
+        "primary_key": ['"id"'],
+        "fields": [
+            {"name": '"id"', "expression": {"sql": "key_col"}},
+            {"name": "id", "expression": {"sql": "amount"}},
+        ],
+        "metrics": [{"name": '"total"', "expression": {"sql": "SUM(id)"}}],
+    }
+    model = OssieSemanticModel.model_validate(
+        {"name": '"shop"', "version": "0.3.0.dev0", "datasets": [dataset]}
+    )
+    table = '"""shop"""."""orders"""'
+    statement = (
+        f'SELECT AGG(a."""total""") AS n FROM {table} a JOIN {table} b '
+        'ON a."""id""" = b."""id"""'
+    )
+    sql = compile_query(model, statement, "memory", "s")
+    assert 'FROM "memory"."s"."""orders""" AS "a"' in sql
+    assert 'PARTITION BY "a"."""id"""' in sql
+    assert 'ON "a"."""id""" = "b"."""id"""' in sql
+    assert '"a"."id" AS v0' in sql
+    with pytest.raises(ValueError, match="unknown or ambiguous dataset metric"):
+        compile_query(model, statement.replace('"""total"""', 'total'), "memory", "s")
+
+
 @pytest.fixture
-def field_parses(monkeypatch):
+def identifier_checks(monkeypatch):
     calls = Counter()
-    original = sqlglot.parse_one
+    original = query_module._is_regular
 
-    def record(sql, *args, **kwargs):
-        if kwargs.get("into") is sqlglot.exp.Condition:
-            calls[sql] += 1
-        return original(sql, *args, **kwargs)
+    def record(name):
+        calls[name] += 1
+        return original(name)
 
-    monkeypatch.setattr(sqlglot, "parse_one", record)
+    monkeypatch.setattr(query_module, "_is_regular", record)
     return calls
 
 
-def test_portable_field_names_are_parsed_once_per_query(field_parses):
+def test_portable_field_names_are_normalized_once_per_query(identifier_checks):
     model = OssieSemanticModel.from_ossie_yaml(SCOTT.read_text(encoding="utf-8"))
     join = "FROM scott_model.emp e JOIN scott_model.emp m ON e.mgr = m.empno"
     measures = "AGG(e.sum_sal) AS pay, AGG(e.comm_count) AS commissions, AGG(m.sum_sal) AS manager_pay"
     sql = compile_query(model, f"SELECT {measures} {join}", "memory", "analytics")
     assert '"e"."sal" AS v0' in sql and '"e"."comm" AS v1' in sql and '"m"."sal" AS v2' in sql
-    assert field_parses["x.sal"] == field_parses["x.comm"] == 1
+    # These fields are scanned for each measure but never used as aggregate
+    # arguments, so their checks count only stored-name normalization.
+    assert identifier_checks["empno"] == identifier_checks["ename"] == 1
 
     with pytest.raises(ValueError, match="e.avg_sal"):
         compile_query(model, f"SELECT {measures}, AGG(e.avg_sal) AS bad {join}", "memory", "analytics")
-    assert field_parses["x.sal"] == field_parses["x.comm"] == 2
+    assert identifier_checks["empno"] == identifier_checks["ename"] == 2
     assert compile_query(model, f"SELECT {measures} {join}", "memory", "analytics") == sql
-    assert field_parses["x.sal"] == field_parses["x.comm"] == 3
+    assert identifier_checks["empno"] == identifier_checks["ename"] == 3
 
 
 def test_portable_field_cache_preserves_spelling_and_dataset_scope():
@@ -211,12 +255,12 @@ def test_portable_field_cache_preserves_spelling_and_dataset_scope():
     assert '"d"."NET PAY" AS v1' in sql
 
 
-def test_count_star_and_ansi_skip_portable_field_lookup(field_parses):
+def test_count_star_and_ansi_skip_portable_field_lookup(identifier_checks):
     model = OssieSemanticModel.from_ossie_yaml(SCOTT.read_text(encoding="utf-8"))
     assert "COUNT(*) FILTER" in compile_query(model, f"SELECT {COUNT} {JOIN}", "memory", "s")
     ansi = {"dialect": "ANSI_SQL", "expression": 'SUM("SaL")'}
     assert '"e"."sal" AS v0' in _compile_salary_metric({"nonportable_dialects": [ansi]}, "sal")
-    assert not field_parses
+    assert not identifier_checks
 
 
 def test_ambiguous_metric_is_not_resolved_by_order():
