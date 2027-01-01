@@ -29,6 +29,57 @@ from metricflow_semantic_interfaces.type_enums import AggregationType
 ROW_COUNT_EXPR = "1"
 
 
+# Portable metric SQL is read as Snowflake (its unit-first DATEADD/DATEDIFF syntax) and written in the
+# target's SQLGlot dialect. Only targets whose weekday numbering is mapped below are listed.
+PORTABLE_METRIC_WRITERS = {"POSTGRES": "postgres", "CLICKHOUSE": "clickhouse", "DUCKDB": "duckdb"}
+
+
+def _iso_weekday(target: str, operand: exp.Expression) -> exp.Expression:
+    """The portable DAYOFWEEK: ISO 8601, Monday is 1 and Sunday is 7."""
+    if target in ("postgres", "duckdb"):
+        return exp.Extract(this=exp.var("ISODOW"), expression=operand)
+    return exp.DayOfWeekIso(this=operand)
+
+
+def portable_to_target_tree(tree: exp.Expression, target: str) -> exp.Expression:
+    """Rewrite the portable forms SQLGlot would write unchanged or incorrectly for ``target``."""
+
+    def rewrite(node: exp.Expression) -> exp.Expression:
+        if isinstance(node, exp.Extract) and node.this.name.upper() == "DAYOFWEEK":
+            return _iso_weekday(target, node.expression)
+        if isinstance(node, (exp.DayOfWeek, exp.DayOfWeekIso)):
+            return _iso_weekday(target, node.this)
+        if isinstance(node, exp.Anonymous) and node.name.upper() == "IFF" and len(node.expressions) == 3:
+            # A target reader keeps IFF, which PostgreSQL, ClickHouse and DuckDB lack.
+            cond, yes, no = node.expressions
+            return exp.If(this=cond, true=yes, false=no)
+        if isinstance(node, exp.Div):
+            # An untyped division makes PostgreSQL write a DOUBLE PRECISION cast, which hides the aggregate
+            # from ratio detection. Division semantics are handled by postgres_division_sql.
+            node.set("typed", True)
+        return node
+
+    return tree.transform(rewrite)
+
+
+def transpile_portable_metric_sql(sql: str, target: str, *, read: str = "snowflake") -> Optional[str]:
+    """Write portable metric SQL for ``target``, a value of ``PORTABLE_METRIC_WRITERS``.
+
+    ``read`` is the dialect ``sql`` is spelled in: the portable reader, or ``target`` when an earlier
+    PostgreSQL rewrite already produced target text (a Snowflake reader would change its casts).
+    Returns None when the metric should keep the portable rendering: ``sql`` cannot be parsed, or it
+    is a DuckDB percentile, which SQLGlot writes as QUANTILE_CONT and MetricFlow no longer recognises.
+    """
+    try:
+        tree = sqlglot.parse_one(sql, read=read)
+    except sqlglot.errors.SqlglotError:
+        return None
+    if target == "duckdb" and tree.find(exp.PercentileCont, exp.PercentileDisc) is not None:
+        return None
+
+    return portable_to_target_tree(tree, target).sql(dialect=target)
+
+
 def postgres_comparison_sql(sql: str) -> str:
     """Portable GREATEST and LEAST propagate NULL, unlike PostgreSQL."""
     if "greatest" not in sql.lower() and "least" not in sql.lower():
@@ -349,6 +400,7 @@ _SAFE_SCALAR_NODE_TYPES = _SHARED_SCALAR_NODE_TYPES | {
     exp.DateTrunc,
     exp.Day,
     exp.DayOfWeek,
+    exp.DayOfWeekIso,
     exp.DayOfYear,
     exp.Div,
     exp.EndsWith,

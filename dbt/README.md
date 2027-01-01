@@ -412,6 +412,15 @@ error. On export, normalized time spines are written to
   `DAY`, `DAYOFYEAR`, `HOUR`, `MINUTE` and `SECOND` calls use `EXTRACT` in
   dimensions and metric inputs. `DAYOFYEAR` uses `DOY`. `SECOND` uses
   `FLOOR(EXTRACT(SECOND FROM ...))` to discard fractional seconds without rounding.
+- With `ossie-to-msi --dialect POSTGRES`, `--dialect CLICKHOUSE` or `--dialect DUCKDB`, metrics
+  written in portable `sql` are translated to that database's SQL, so `EXTRACT(YEAR FROM d)` stays
+  `EXTRACT` (not Snowflake's `DATE_PART(YEAR, d)`), `POSITION` and `IF` use the target's forms, and
+  `DAYOFWEEK` is the ISO day number (Monday is 1): `EXTRACT(ISODOW FROM d)` on PostgreSQL and
+  DuckDB, `toDayOfWeek(d)` on ClickHouse. Portable fields inlined into a metric are translated the
+  same way. Dimensions keep the author's text, and an explicit expression for the target still
+  takes precedence. On DuckDB, `PERCENTILE_CONT` and `PERCENTILE_DISC` metrics keep the Snowflake
+  rendering, because SQLGlot writes them as `QUANTILE_CONT`, which the converter does not read as a
+  percentile. Other `--dialect` values still write portable metrics in Snowflake syntax.
 - With `OssieToMSIConverter(dialect=OssieDialect.POSTGRES)`, portable
   `GREATEST` and `LEAST` return NULL when any input
   is NULL. Explicit PostgreSQL expressions keep native behavior. Calls with
