@@ -4034,3 +4034,135 @@ class TestJoinedFilterConditions:
 
         assert metric is None
         assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+
+_PORTABLE_TARGET_FIELDS = [
+    OssieField(name=name, expression=OssieExpression(sql=name)) for name in ("a", "b", "s", "ts")
+] + [OssieField(name="weekday", expression=OssieExpression(sql="EXTRACT(DAYOFWEEK FROM ts)"))]
+
+
+def _convert_portable_metric(dialect: OssieDialect, sql: str, expression: OssieExpression | None = None):
+    doc = _ossie_doc(
+        datasets=[_ossie_dataset("orders", fields=_PORTABLE_TARGET_FIELDS)],
+        metrics=[OssieMetric(name="m", expression=expression or OssieExpression(sql=sql))],
+    )
+    return OssieToMSIConverter(dialect=dialect).convert(doc)
+
+
+@pytest.mark.parametrize(
+    "dialect, sql, expected",
+    [
+        (OssieDialect.CLICKHOUSE, "SUM(CASE WHEN EXTRACT(YEAR FROM orders.ts) = 2026 THEN orders.a END)",
+         "CASE WHEN EXTRACT(YEAR FROM ts) = 2026 THEN a END"),
+        (OssieDialect.POSTGRES, "SUM(CASE WHEN EXTRACT(YEAR FROM orders.ts) = 2026 THEN orders.a END)",
+         "CASE WHEN EXTRACT(YEAR FROM ts) = 2026 THEN a END"),
+        (OssieDialect.CLICKHOUSE, "SUM(POSITION('a' IN orders.s))", "POSITION(s, 'a')"),
+        (OssieDialect.POSTGRES, "SUM(POSITION('a' IN orders.s))", "POSITION('a' IN s)"),
+        (OssieDialect.CLICKHOUSE, "SUM(IF(orders.a > 1, orders.a, 0))", "CASE WHEN a > 1 THEN a ELSE 0 END"),
+        (OssieDialect.POSTGRES, "SUM(IF(orders.a > 1, orders.a, 0))", "CASE WHEN a > 1 THEN a ELSE 0 END"),
+        (OssieDialect.CLICKHOUSE, "SUM(NVL(orders.a, 0))", "COALESCE(a, 0)"),
+        # The portable DAYOFWEEK is ISO 8601: Monday is 1 and Sunday is 7.
+        (OssieDialect.CLICKHOUSE, "SUM(EXTRACT(DAYOFWEEK FROM orders.ts))", "toDayOfWeek(ts)"),
+        (OssieDialect.CLICKHOUSE, "SUM(DAYOFWEEK(orders.ts))", "toDayOfWeek(ts)"),
+        (OssieDialect.CLICKHOUSE, "SUM(DATE_PART('dayofweek', orders.ts))", "toDayOfWeek(ts)"),
+        (OssieDialect.POSTGRES, "SUM(EXTRACT(DAYOFWEEK FROM orders.ts))", "EXTRACT(ISODOW FROM ts)"),
+        (OssieDialect.POSTGRES, "SUM(DAYOFWEEK(orders.ts))", "EXTRACT(ISODOW FROM ts)"),
+        # DuckDB's own DAYOFWEEK counts Sunday as 0.
+        (OssieDialect.DUCKDB, "SUM(EXTRACT(DAYOFWEEK FROM orders.ts))", "EXTRACT(ISODOW FROM ts)"),
+        (OssieDialect.DUCKDB, "SUM(DAYOFWEEK(orders.ts))", "EXTRACT(ISODOW FROM ts)"),
+        (OssieDialect.DUCKDB, "SUM(DATE_PART('dayofweek', orders.ts))", "EXTRACT(ISODOW FROM ts)"),
+        (OssieDialect.DUCKDB, "SUM(POSITION('a' IN orders.s))", "STRPOS(s, 'a')"),
+        (OssieDialect.DUCKDB, "SUM(IFF(orders.a > 1, orders.a, 0))", "CASE WHEN a > 1 THEN a ELSE 0 END"),
+        # Portable functions the PostgreSQL rewrites leave alone still need the PostgreSQL writer.
+        (OssieDialect.POSTGRES,
+         "SUM(IFF(EXTRACT(DAYOFWEEK FROM orders.ts) = 1, NVL(orders.a, 0), 0))",
+         "CASE WHEN EXTRACT(ISODOW FROM ts) = 1 THEN COALESCE(a, 0) ELSE 0 END"),
+        # A portable field is written for the metric's target, including its weekday numbering.
+        (OssieDialect.CLICKHOUSE, "SUM(orders.weekday)", "(toDayOfWeek(ts))"),
+        (OssieDialect.POSTGRES, "SUM(orders.weekday)", "(EXTRACT(ISODOW FROM ts))"),
+        (OssieDialect.DUCKDB, "SUM(orders.weekday)", "(EXTRACT(ISODOW FROM ts))"),
+    ],
+)
+def test_portable_metric_is_written_for_the_target_dialect(dialect, sql, expected):
+    result = _convert_portable_metric(dialect, sql)
+
+    assert [metric.type_params.expr for metric in result.output.metrics] == [expected]
+
+
+@pytest.mark.parametrize("dialect", [OssieDialect.CLICKHOUSE, OssieDialect.POSTGRES, OssieDialect.DUCKDB])
+def test_portable_ratio_metric_is_still_decomposed_for_the_target_dialect(dialect):
+    result = _convert_portable_metric(dialect, "SUM(orders.a) / NULLIF(SUM(IF(orders.b > 1, 1, 0)), 0)")
+
+    by_name = {metric.name: metric for metric in result.output.metrics}
+    assert by_name["m"].type == MetricType.RATIO
+    assert by_name["m_numerator"].type_params.expr == "a"
+    assert by_name["m_denominator"].type_params.expr == "b > 1"
+    assert ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION not in {i.issue_type for i in result.issues}
+
+
+@pytest.mark.parametrize("dialect", [OssieDialect.SNOWFLAKE, OssieDialect.ANSI_SQL, OssieDialect.BIGQUERY])
+def test_other_targets_keep_the_snowflake_rendering_of_portable_metrics(dialect):
+    result = _convert_portable_metric(dialect, "SUM(CASE WHEN EXTRACT(YEAR FROM orders.ts) = 2026 THEN orders.a END)")
+
+    assert result.output.metrics[0].type_params.expr == "CASE WHEN DATE_PART(YEAR, ts) = 2026 THEN a END"
+
+
+@pytest.mark.parametrize("dialect", [OssieDialect.CLICKHOUSE, OssieDialect.POSTGRES, OssieDialect.DUCKDB])
+def test_explicit_target_dialect_metric_is_not_translated(dialect):
+    expression = OssieExpression(
+        sql="SUM(EXTRACT(YEAR FROM orders.ts))",
+        nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression="SUM(NVL(orders.a, 0))")],
+    )
+
+    result = _convert_portable_metric(dialect, "", expression)
+
+    # ClickHouse keeps the author's NVL; the PostgreSQL and DuckDB writers spell it COALESCE.
+    expected = {OssieDialect.CLICKHOUSE: "NVL(a, 0)"}
+    assert result.output.metrics[0].type_params.expr == expected.get(dialect, "COALESCE(a, 0)")
+
+
+def test_portable_dimension_keeps_the_author_text_for_the_target_dialect():
+    field = OssieField(name="year", expression=OssieExpression(sql="EXTRACT(YEAR FROM ts)"))
+    doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[field])])
+
+    result = OssieToMSIConverter(dialect=OssieDialect.CLICKHOUSE).convert(doc)
+
+    assert result.output.semantic_models[0].dimensions[0].expr == "EXTRACT(YEAR FROM ts)"
+
+
+@pytest.mark.parametrize(
+    "dialect, sql, expected",
+    [
+        (OssieDialect.CLICKHOUSE, "MAX(DATEADD(day, 7, orders.ts))", "DATE_ADD(DAY, 7, ts)"),
+        (OssieDialect.CLICKHOUSE, "SUM(DATEDIFF(day, orders.ts, orders.ts))", "DATE_DIFF(DAY, ts, ts)"),
+        (OssieDialect.POSTGRES, "MAX(DATEADD(day, 7, orders.ts))", "ts + INTERVAL '7 DAY'"),
+        (OssieDialect.POSTGRES, "MAX(SUBSTRING(orders.s, 1, 2))", "SUBSTRING(s FROM 1 FOR 2)"),
+        (OssieDialect.DUCKDB, "MAX(DATEADD(day, 7, orders.ts))", "ts + INTERVAL '7' DAY"),
+        (OssieDialect.DUCKDB, "SUM(DATEDIFF(day, orders.ts, orders.ts))", "DATE_DIFF('DAY', ts, ts)"),
+    ],
+)
+def test_portable_date_and_text_functions_are_written_for_the_target(dialect, sql, expected):
+    result = _convert_portable_metric(dialect, sql)
+
+    assert result.output.metrics[0].type_params.expr == expected
+
+
+@pytest.mark.parametrize("dialect", [OssieDialect.CLICKHOUSE, OssieDialect.POSTGRES, OssieDialect.DUCKDB])
+@pytest.mark.parametrize(
+    "sql, agg, percentile, discrete",
+    [
+        ("PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY orders.a)", AggregationType.MEDIAN, None, False),
+        ("PERCENTILE_DISC(0.9) WITHIN GROUP (ORDER BY orders.a)", AggregationType.PERCENTILE, 0.9, True),
+    ],
+)
+def test_portable_percentile_metric_still_converts_for_the_target(dialect, sql, agg, percentile, discrete):
+    # SQLGlot writes DuckDB percentiles as QUANTILE_CONT, which is not a recognised aggregation,
+    # so DuckDB keeps the portable rendering for them.
+    result = _convert_portable_metric(dialect, sql)
+
+    params = result.output.metrics[0].type_params
+    assert params.expr == "a"
+    assert params.metric_aggregation_params.agg == agg
+    if percentile is not None:
+        assert params.metric_aggregation_params.agg_params.percentile == percentile
+        assert params.metric_aggregation_params.agg_params.use_discrete_percentile is discrete

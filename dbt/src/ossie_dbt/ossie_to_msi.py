@@ -53,6 +53,9 @@ from ossie_dbt.expression_utils import (
     _strip_qualifier,
     _try_parse_ratio,
     postgres_datediff_sql,
+    PORTABLE_METRIC_WRITERS,
+    portable_to_target_tree,
+    transpile_portable_metric_sql,
     postgres_division_sql,
 )
 
@@ -940,7 +943,7 @@ class OssieToMSIConverter:
         # Names of document metrics and of sub-metrics generated so far; generated names must not reuse them.
         taken_names: Set[str] = {metric.name for metric in ossie_sm.metrics or []}
         for metric in ossie_sm.metrics or []:
-            dialect_expr = self._get_dialect_expression(metric.expression)
+            dialect_expr = self._get_dialect_expression(metric.expression, metric=True)
             dialect = self._sql_dialect(dialect_expr.dialect) if dialect_expr is not None else None
             if dialect_expr is None or dialect is None:
                 issues.append(
@@ -1222,6 +1225,9 @@ class OssieToMSIConverter:
                 # function names instead of emitting GREATEST_IGNORE_NULLS or LEAST_IGNORE_NULLS.
                 for comparison in source.find_all(exp.Greatest, exp.Least):
                     comparison.set("ignore_nulls", False)
+            if reader == "snowflake" and dialect in PORTABLE_METRIC_WRITERS.values():
+                # A portable field read by the Snowflake reader is written for the metric's target.
+                source = portable_to_target_tree(source, dialect)
             if isinstance(source, exp.Alias):
                 # Older documents sometimes repeat an unquoted display name as
                 # the source, even when the metric reads it as one quoted column.
@@ -1235,6 +1241,10 @@ class OssieToMSIConverter:
             else:
                 column.replace(source)
             changed = True
+        if renderer == "postgres":
+            # An untyped division would gain a DOUBLE PRECISION cast that postgres_division_sql already handles.
+            for division in tree.find_all(exp.Div):
+                division.set("typed", True)
         return tree.sql(dialect=renderer) if changed else sql
 
     def _field_matches_column(self, field: OssieField, column: exp.Column) -> bool:
@@ -1281,9 +1291,33 @@ class OssieToMSIConverter:
         )
 
     def _get_dialect_expression(
-        self, ossie_expr: OssieExpression
+        self, ossie_expr: OssieExpression, *, metric: bool = False
     ) -> Optional[OssieDialectExpression]:
         """Return the expression for the preferred dialect.
+
+        With ``metric=True``, portable ``sql`` is also written in the converter's dialect when it
+        has a verified writer (``PORTABLE_METRIC_WRITERS``). Fields keep the author's text.
+        """
+        selected = self._select_dialect_expression(ossie_expr)
+        writer = PORTABLE_METRIC_WRITERS.get(self._dialect.value)
+        if (
+            metric
+            and writer is not None
+            and selected is not None
+            and ossie_expr.sql is not None
+            and not any(item.dialect == self._dialect for item in ossie_expr.nonportable_dialects or [])
+        ):
+            sql = transpile_portable_metric_sql(
+                selected.expression, writer, read=writer if selected.dialect == self._dialect else "snowflake"
+            )
+            if sql is not None:
+                return OssieDialectExpression(dialect=self._dialect, expression=sql)
+        return selected
+
+    def _select_dialect_expression(
+        self, ossie_expr: OssieExpression
+    ) -> Optional[OssieDialectExpression]:
+        """Pick the expression by preference.
 
         Preference order: the converter's dialect, then the top-level ``sql``, then
         the first entry available. The top-level ``sql`` is written in OSSIE_SQL_2026,
