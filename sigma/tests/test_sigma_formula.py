@@ -22,6 +22,7 @@ import pytest
 from ossie_sigma.sigma_formula import (
     ColumnRef,
     FormulaParseError,
+    PortableSQL,
     is_plain_column_ref,
     parse_formula,
     sql_to_sigma_formula,
@@ -315,12 +316,53 @@ def test_dateadd_round_trips_through_portable_sql(unit):
     assert sql_to_sigma_formula(sql) == formula
 
 
+@pytest.mark.parametrize("amount", ["7", "-007", "0"])
+def test_dateadd_rejects_numeric_strings(amount):
+    formula = f'DateAdd("day", "{amount}", [d])'
+    assert to_ansi_sql(parse_formula(formula)) is None
+
+
+@pytest.mark.parametrize("dialect", [PortableSQL, "snowflake", "databricks"])
+def test_dateadd_does_not_turn_quoted_amounts_into_numbers(dialect):
+    sql = "MAX(DATEADD(day, '-007', d))"
+    assert sql_to_sigma_formula(sql, dialect=dialect) is None
+
+
 @pytest.mark.parametrize("amount", ["-7", "0", "7"])
 def test_dateadd_round_trips_through_bigquery(amount):
     formula = f'DateAdd("day", {amount}, [d])'
     sql = to_sql(parse_formula(formula), dialect="bigquery")
     assert sql == f"DATE_ADD(`d`, INTERVAL {amount} DAY)"
     assert sql_to_sigma_formula(sql, dialect="bigquery") == formula
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "TIMESTAMPADD(DAY, '7', d)",
+        "MAX(TIMESTAMPADD(DAY, '-007', d))",
+        "DATE_ADD(TIMESTAMPADD(DAY, '0', d), INTERVAL 1 DAY)",
+        "TIMESTAMPADD(DAY, '7', DATE_ADD(d, INTERVAL -1 DAY))",
+    ],
+)
+def test_mysql_timestampadd_rejects_text_even_next_to_an_interval(sql):
+    assert sql_to_sigma_formula(sql, dialect="mysql") is None
+
+
+def test_mysql_timestampadd_preserves_an_integer_next_to_an_interval():
+    sql = "TIMESTAMPADD(DAY, 7, DATE_ADD(d, INTERVAL -1 DAY))"
+    assert sql_to_sigma_formula(sql, dialect="mysql") == 'DateAdd("day", 7, DateAdd("day", -1, [d]))'
+
+
+def test_bigquery_timestamp_add_preserves_a_nested_interval():
+    sql = "MAX(TIMESTAMP_ADD(d, INTERVAL -7 DAY))"
+    assert sql_to_sigma_formula(sql, dialect="bigquery") == 'Max(DateAdd("day", -7, [d]))'
+
+
+@pytest.mark.parametrize("dialect", ["bigquery", "mysql"])
+def test_nested_dateadd_keeps_a_negative_interval(dialect):
+    sql = "MAX(DATE_ADD(d, INTERVAL -7 DAY))"
+    assert sql_to_sigma_formula(sql, dialect=dialect) == 'Max(DateAdd("day", -7, [d]))'
 
 
 @pytest.mark.parametrize("amount", ["-1.5", "'--7'", "-'-7'", "'-'", "-n", "(1 - 8)"])

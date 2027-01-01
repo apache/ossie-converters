@@ -176,7 +176,11 @@ Translation is deliberately conservative: a formula using a construct with no po
 (e.g. table calculations like `RunningSum`, whose partition/order context comes from UI
 configuration rather than from a formula argument) is **not** translated.
 
-Every `OssieExpression` produced by `sigma-to-ossie` always carries **both**:
+For example, `DateAdd("day", 7, [d])` translates to SQL. With a text amount such as
+`DateAdd("day", "7", [d])`, the converter keeps the Sigma formula and reports a
+translation warning.
+
+Each `OssieExpression` produced by `sigma-to-ossie` carries the following entries:
 
 1. A `SIGMA`-dialect entry with the original Sigma formula text, verbatim — this is what guarantees
    lossless round-tripping regardless of how much the ANSI SQL translator understands.

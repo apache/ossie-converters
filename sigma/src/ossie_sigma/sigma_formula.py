@@ -46,6 +46,7 @@ from typing import Callable, Optional, Union
 
 import sqlglot
 from sqlglot import Dialect, expressions as exp
+from sqlglot.dialects import BigQuery, MySQL
 
 
 class FormulaParseError(Exception):
@@ -601,8 +602,9 @@ def _is_whole_number(node: exp.Expression) -> bool:
     if not isinstance(node, exp.Literal):
         return False
     digits = node.this
-    if node.is_string and not negated:
-        # BigQuery's INTERVAL -7 DAY is parsed with its amount as the string '-7'.
+    if node.is_string:
+        if negated or not node.meta.get("sigma_interval_amount"):
+            return False
         digits = digits.removeprefix("-")
     return digits.isascii() and digits.isdigit()
 
@@ -760,6 +762,16 @@ def sql_to_sigma_formula(
         tree = sqlglot.parse_one(sql, read=dialect)
     except Exception:  # noqa: BLE001 - sqlglot raises several internal error types
         return None
+
+    # SQLGlot represents INTERVAL -7 DAY as a string literal in these dialects.
+    # Keep that exception local to interval syntax, including nested calls.
+    # MySQL TIMESTAMPADD takes a plain amount, not an INTERVAL.
+    reader = Dialect.get_or_raise(dialect)
+    if isinstance(reader, (BigQuery, MySQL)):
+        interval_calls = (exp.DateAdd, exp.TimestampAdd) if isinstance(reader, BigQuery) else (exp.DateAdd,)
+        for call in tree.find_all(*interval_calls):
+            if isinstance(call.expression, exp.Literal) and call.expression.is_string:
+                call.expression.meta["sigma_interval_amount"] = True
 
     if metric_field is not None:
         # Only metric operands name declared fields. A field's own SQL

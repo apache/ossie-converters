@@ -64,6 +64,23 @@ def test_dateadd_qualifies_a_warehouse_column_named_like_its_part(dialect):
     assert element["columns"][0]["formula"] == 'DateAdd("day", 7, [dim_date_vw/day])'
 
 
+def test_bigquery_timestamp_interval_keeps_its_amount_and_column():
+    model = _model("TIMESTAMP_ADD(calendar_alias.day, INTERVAL -7 DAY)", "BIGQUERY")
+    element = _element(_export(model))
+    assert element["columns"][0]["formula"] == 'DateAdd("day", -7, [dim_date_vw/day])'
+
+
+def test_dateadd_with_a_text_amount_keeps_only_the_native_formula():
+    spec = _export(_model())
+    formula = 'DateAdd("day", "7", [dim_date_vw/order_date])'
+    _element(spec)["columns"][0]["formula"] = formula
+
+    result = SigmaToOssieConverter().convert(spec)
+    field = result.output.model_dump(mode="json", exclude_none=True)["datasets"][0]["fields"][0]
+    assert field["expression"]["nonportable_dialects"] == [{"dialect": "SIGMA", "expression": formula}]
+    assert [issue.issue_type for issue in result.issues] == [ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE]
+
+
 def test_opaque_dialect_is_never_translated_as_portable_sql():
     model = _model("wrong_column", "OSSIE_SQL_2026")
     result = OssieToSigmaConverter().convert(OssieSemanticModel.model_validate(model))
