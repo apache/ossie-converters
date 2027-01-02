@@ -30,7 +30,6 @@ definition derived from Ossie.
 """
 
 import re
-import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from sqlglot import exp
@@ -52,6 +51,7 @@ from ossie_lightdash.converter_issues import (
 from ossie_lightdash.datatype_utils import datatype_to_lightdash_type, is_temporal
 from ossie_lightdash.expression_utils import (
     has_source_column,
+    is_bigquery_column_name,
     is_column_reference,
     ossie_sql_to_lightdash,
     parse_aggregation,
@@ -244,12 +244,7 @@ def _bigquery_field_sql(sql: str, field_name: str, issues: List[ConverterIssue])
     if not match:
         return sql
     column = match.group(1).replace('""', '"')
-    # https://cloud.google.com/bigquery/docs/schemas#flexible-column-names
-    if not all(
-        ch.isalnum() or ch.isspace() or ch in "&%=+:'<>#|"
-        or unicodedata.category(ch) in {"Pc", "Pd", "Mn", "Mc", "Me"}
-        for ch in column
-    ):
+    if not is_bigquery_column_name(column):
         issues.append(ConverterIssue(ConverterIssueType.UNSUPPORTED_BIGQUERY_COLUMN, field_name))
         return None
     issues.append(ConverterIssue(ConverterIssueType.BIGQUERY_COLUMN_REWRITTEN, field_name))
@@ -299,12 +294,7 @@ class OssieToLightdashConverter:
         return ConverterResult(output=models, issues=issues)
 
     def _pick_expression(
-        self,
-        expression: OssieExpression,
-        element_name: str,
-        issues: List[ConverterIssue],
-        *,
-        field: bool = False,
+        self, expression: OssieExpression, element_name: str, issues: List[ConverterIssue]
     ) -> str | None:
         # SDKs before apache/ossie#868 still define this entry as portable.
         legacy = getattr(OssieDialect, "OSSIE_SQL_2026", None)
@@ -326,15 +316,11 @@ class OssieToLightdashConverter:
                 expression = expression.model_copy(update={"sql": postgres_division_sql(expression.sql)})
             if self._dialect == OssieDialect.POSTGRES:
                 return postgres_round_sql(postgres_date_part_sql(expression.sql))
-        sql = expression.sql
-        if sql is None and legacy is not None:
-            sql = by_dialect.get(legacy)
-        if sql is None:
-            sql = by_dialect.get(OssieDialect.ANSI_SQL)
-        if sql is not None:
-            if field and self._dialect == OssieDialect.BIGQUERY:
-                return _bigquery_field_sql(sql, element_name, issues)
-            return sql
+            return expression.sql
+        if legacy is not None and legacy in by_dialect:
+            return by_dialect[legacy]
+        if OssieDialect.ANSI_SQL in by_dialect:
+            return by_dialect[OssieDialect.ANSI_SQL]
         if not alternatives:
             issues.append(ConverterIssue(ConverterIssueType.NO_USABLE_DIALECT, element_name))
             return None
@@ -366,11 +352,24 @@ class OssieToLightdashConverter:
         # An omitted dimension cannot be referenced by a generated join or key.
         field_sql = {
             dataset.name: {
-                field.name: self._pick_expression(field.expression, field.name, issues, field=True)
+                field.name: self._pick_expression(field.expression, field.name, issues)
                 for field in dataset.fields or []
             }
             for dataset in datasets
         }
+        if self._dialect == OssieDialect.BIGQUERY:
+            # Translate only portable or ANSI field references. A quoted string
+            # in an explicit BigQuery override must remain a string.
+            legacy = getattr(OssieDialect, "OSSIE_SQL_2026", None)
+            for dataset in datasets:
+                fields = field_sql[dataset.name]
+                for field in dataset.fields or []:
+                    sql = fields[field.name]
+                    dialects = {entry.dialect for entry in field.expression.nonportable_dialects or []}
+                    if sql is None or self._dialect in dialects:
+                        continue
+                    if field.expression.sql is not None or OssieDialect.ANSI_SQL in dialects or legacy in dialects:
+                        fields[field.name] = _bigquery_field_sql(sql, field.name, issues)
         # Bind before pruning. A later spelling must not replace a missing
         # first field, even if the reference matches the later one exactly.
         field_names: dict[str, dict[str, str]] = {}
