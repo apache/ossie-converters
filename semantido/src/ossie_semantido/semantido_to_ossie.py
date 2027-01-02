@@ -196,6 +196,29 @@ def _column_to_field(column: Column) -> OssieField:
     )
 
 
+# A bare name reads back as the same identifier only in lower case and when no database rejects it as a keyword.
+_SOURCE_IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]*")
+_SOURCE_KEYWORDS = _ANSI_KEYWORDS | frozenset(
+    """
+    ADD ALTER ANALYSE ANALYZE ANTI ASOF AT AUTHORIZATION AUTOINCREMENT BINARY COLLATION COMMIT
+    CONCURRENTLY DEFERRABLE DESCRIBE DO ESCAPE FREEZE GLOB ILIKE INDEX INITIALLY ISNULL LAMBDA
+    NOTHING NOTNULL OVERLAPS PIVOT PIVOT_LONGER PIVOT_WIDER PLACING POSITIONAL QUALIFY RETURNING
+    SEMI SHOW SIMILAR SUMMARIZE TABLESAMPLE TRANSACTION UNPACK UNPIVOT VARIADIC VERBOSE
+    """.split()
+)
+
+
+def _source_identifier(name: str) -> str:
+    """Quote a source identifier when a bare name would not read back as the same name.
+
+    Without quotes a name folds to lower case and a keyword is a syntax error, so ``Orders``
+    and ``index`` keep their quotes.
+    """
+    if _SOURCE_IDENTIFIER.fullmatch(name) and name.upper() not in _SOURCE_KEYWORDS:
+        return name
+    return '"' + name.replace('"', '""') + '"'
+
+
 def _table_to_dataset(table: Table) -> OssieDataset:
     instructions_parts = [
         p for p in (table.business_context, table.application_context) if p
@@ -226,7 +249,11 @@ def _table_to_dataset(table: Table) -> OssieDataset:
 
     return OssieDataset(
         name=table.name,
-        source=f"{table.schema}.{table.name}" if table.schema else table.name,
+        source=(
+            f"{_source_identifier(table.schema)}.{_source_identifier(table.name)}"
+            if table.schema
+            else _source_identifier(table.name)
+        ),
         primary_key=table.primary_key if table.primary_key else None,
         description=table.description or None,
         ai_context=OssieAIContextObject(**ai_kwargs) if ai_kwargs else None,
