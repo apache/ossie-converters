@@ -22,7 +22,10 @@ import importlib.util
 import json
 import re
 
+import sqlglot
 import yaml
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
 
 
 class ContentError(ValueError):
@@ -93,6 +96,37 @@ def meaningful_ossie(data):
     return bool(counts["fields"] or counts["metrics"])
 
 
+def _prestodb_members(path):
+    targets = set()
+    members = 0
+    for view in sqlglot.parse(path.read_text(encoding="utf-8"), read="presto"):
+        if not isinstance(view, exp.Create) or view.kind != "VIEW" or not isinstance(view.this, exp.Table):
+            raise ContentError(f"{path}: expected CREATE VIEW")
+        target = tuple(part.name.lower() for part in view.this.parts)
+        if target in targets:
+            raise ContentError(f"{path}: duplicate target view {view.this.sql()}")
+        targets.add(target)
+        query = view.expression
+        source = query.args.get("from_") if isinstance(query, exp.Select) else None
+        if (
+            not source
+            or not isinstance(source.this, exp.Table)
+            or not isinstance(source.this.this, exp.Identifier)
+            or query.args.get("joins")
+        ):
+            raise ContentError(f"{path}: expected a view over a source table")
+        names = set()
+        for field in query.expressions:
+            name = field.alias_or_name.lower() if isinstance(field, (exp.Column, exp.Alias)) else ""
+            if not name or field.unalias().unnest().is_star or name in names:
+                raise ContentError(f"{path}: expected distinct named view columns")
+            names.add(name)
+        if not names:
+            raise ContentError(f"{path}: expected named view columns")
+        members += len(names)
+    return members
+
+
 def native_content(path, native_format, output_shape):
     if output_shape == "directory":
         if not path.is_dir():
@@ -118,6 +152,10 @@ def native_content(path, native_format, output_shape):
     model_files = []
     for item in paths:
         try:
+            if native_format == "prestodb-sql":
+                members += _prestodb_members(item)
+                model_files.append(str(item))
+                continue
             if native_format == "holistics":
                 # Source-content check only; AML compilation is a separate prerequisite.
                 text = item.read_text(encoding="utf-8")
@@ -193,6 +231,7 @@ def native_content(path, native_format, output_shape):
             TypeError,
             AttributeError,
             yaml.YAMLError,
+            SqlglotError,
         ) as error:
             raise ContentError(f"cannot inspect {item}: {error}") from error
     return {"files": model_files, "members": members}

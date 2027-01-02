@@ -96,6 +96,10 @@ converter/polaris:
   - changed-files:
       - any-glob-to-any-file: 'polaris/**'
 
+converter/prestodb:
+  - changed-files:
+      - any-glob-to-any-file: 'prestodb/**'
+
 converter/rdfs:
   - changed-files:
       - any-glob-to-any-file: 'rdfs/**'

@@ -55,6 +55,7 @@ updates:
       - "/omni"
       - "/orionbelt"
       - "/owl"
+      - "/prestodb"
       - "/rdfs"
       - "/relationalai"
       - "/palantir"

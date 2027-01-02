@@ -374,7 +374,9 @@ class Runner:
         case_id = f"{source['id']}--to--{converter.name}"
         directory = directory or self.output / "cases" / case_id
         suffix = (
-            ".json"
+            ".sql"
+            if converter.native_format == "prestodb-sql"
+            else ".json"
             if converter.native_format
             in ("atlan", "dbt", "gooddata", "microsoft", "sigma", "wisdom", "salesforce")
             else ".lkml"

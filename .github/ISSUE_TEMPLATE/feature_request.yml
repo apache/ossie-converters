@@ -49,6 +49,7 @@ body:
         - owl
         - palantir
         - polaris
+        - prestodb
         - rdfs
         - relationalai
         - salesforce
