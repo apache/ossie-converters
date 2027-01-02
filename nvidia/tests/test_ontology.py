@@ -150,6 +150,52 @@ def test_a_key_through_a_link_maps_objects_through_the_linked_concept() -> None:
     ]
 
 
+@pytest.mark.parametrize("key", [["tenant_id", "node_id"], ["node_id", "tenant_id"]])
+def test_parent_in_the_same_tenant_does_not_identify_the_child(key: list[str]) -> None:
+    model = {
+        "name": "org",
+        "datasets": [
+            {
+                "name": "nodes",
+                "primary_key": key,
+                "fields": [
+                    {"name": name, "expression": {"sql": name}, "datatype": "Integer"}
+                    for name in ("tenant_id", "node_id", "parent_id")
+                ],
+            }
+        ],
+        "relationships": [
+            {
+                "name": "parent",
+                "from": "nodes",
+                "to": "nodes",
+                "from_columns": ["tenant_id", "parent_id"],
+                "to_columns": ["tenant_id", "node_id"],
+            }
+        ],
+    }
+
+    ontology, mapping = build_ontology_documents(model)
+
+    assert _concept(ontology, "Nodes")["identify_by"] == key
+    nodes = _concept_mapping(mapping, "Nodes")
+    assert nodes is not None
+    assert nodes["object_mappings"] == [
+        {
+            "referent_mappings": [
+                {"relationship": name, "expression": f"nodes.{name}"} for name in key
+            ]
+        }
+    ]
+    parent = nodes["link_mappings"][0]["children"]
+    assert len(parent) == 1
+    assert parent[0]["object_mapping"]["concept"] == "Nodes"
+    assert {
+        item["relationship"]: item["expression"]
+        for item in parent[0]["object_mapping"]["referent_mappings"]
+    } == {"tenant_id": "nodes.tenant_id", "node_id": "nodes.parent_id"}
+
+
 def test_a_concept_without_a_key_is_declared_but_not_mapped() -> None:
     native = _native(orders=[])
     for table in native["data_layer"]["databases"][0]["schemas"][0]["tables"]:

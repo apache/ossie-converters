@@ -253,6 +253,8 @@ class _Reverse:
         self.models: list[Model] = []
         for dataset in datasets:
             name = dataset["name"]
+            if not isinstance(dataset.get("source", ""), str):
+                raise ConversionError(f"Dataset {name!r} requires a source string for Holistics export")
             data = stash.read(dataset)
             self.models.append(
                 Model(

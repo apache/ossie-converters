@@ -192,6 +192,21 @@ def test_omitted_datatype_keeps_role_default_without_warning(converter):
         converter({"name": "value"}, "orders")
 
 
+@pytest.mark.parametrize("date_kind", [None, "explicit", "legacy"])
+def test_export_rejects_structured_source_before_date_conversion(date_kind):
+    dataset = {
+        "name": "events",
+        "source": {"kind": "table", "identifier": ["shop", "public.events"]},
+        "fields": [_direct_field("day_value", datatype="Date", dimension={"is_time": bool(date_kind)})],
+    }
+    if date_kind == "explicit":
+        dataset["nonportable_extensions"] = [
+            {"vendor_name": "GOODDATA", "data": {"date_dimension": True}}
+        ]
+    with pytest.raises(ValueError, match="^Dataset 'events' requires a source string for GoodData export$"):
+        ossie_to_gooddata({"name": "model", "datasets": [dataset]})
+
+
 def test_temporal_datatype_does_not_turn_regular_dataset_into_date_instance():
     """Verify a temporal role does not imply GoodData's special date dataset kind."""
     model = {
@@ -566,6 +581,86 @@ def test_composite_target_without_dimensions_keeps_pair_order():
         ossie_to_gooddata(model)
 
 
+@pytest.mark.parametrize("convert", [_convert_to_attribute, _convert_to_fact])
+@pytest.mark.parametrize("ansi", [False, True])
+@pytest.mark.parametrize(("sql", "expected"), [
+    ("  raw_weight  ", "raw_weight"),
+    ("金額", "金額"),
+    ('"gross.weight"', "gross.weight"),
+    ('"gross""weight"', 'gross"weight'),
+    ('" gross weight "', " gross weight "),
+    ('"NULL"', "NULL"),
+])
+def test_physical_source_column(convert, ansi, sql, expected):
+    expression = _direct_field(sql)["expression"] if ansi else {"sql": sql}
+    field = {"name": "weight", "expression": expression}
+    assert convert(field, "items").source_column == expected
+
+
+@pytest.mark.parametrize("ansi", [False, True])
+@pytest.mark.parametrize("sql", [
+    "weight + 1", "SUM(weight)", "t.weight", '"t"."weight"', "'weight'",
+    "42", "NULL", "true", "CURRENT_DATE", '""', '"broken', "   ",
+])
+def test_reject_non_column_source(ansi, sql):
+    expression = _direct_field(sql)["expression"] if ansi else {"sql": sql}
+    field = {"name": "gross", "expression": expression}
+    with pytest.raises(ValueError, match="gross.*single column"):
+        ossie_to_gooddata({"name": "m", "datasets": [{"name": "items", "fields": [field]}]})
+
+
+def test_validate_only_the_selected_source():
+    field = _direct_field('"a.b"')
+    field["expression"]["sql"] = "weight + 1"
+    assert _convert_to_fact(field, "items").source_column == "a.b"
+    field["expression"]["nonportable_dialects"][0]["expression"] = "weight + 1"
+    field["expression"]["sql"] = "weight"
+    with pytest.raises(ValueError, match="single column"):
+        _convert_to_fact(field, "items")
+    assert _convert_to_fact({"name": "a.b"}, "items").source_column == "a.b"
+
+
+@pytest.mark.parametrize("sql", [None, "", 42])
+def test_missing_sql_preserves_raw_field_name(sql):
+    field = {"name": "a.b", "expression": {"sql": sql}}
+    assert _convert_to_fact(field, "items").source_column == "a.b"
+
+
+def test_reference_uses_decoded_column_name():
+    model = {
+        "name": "shop",
+        "datasets": [
+            {"name": "sales", "fields": [{"name": "buyer", "expression": {"sql": '"buyer.id"'}}]},
+            {"name": "customer", "fields": [{**_direct_field('"raw.id"'), "name": "id"}], "primary_key": ["id"]},
+        ],
+        "relationships": [
+            {"name": "r", "from": "sales", "to": "customer", "from_columns": ["buyer"], "to_columns": ["id"]}
+        ],
+    }
+    sales, customer = ossie_to_gooddata(model).ldm.datasets
+    assert sales.references[0].sources[0].column == "buyer.id"
+    assert customer.attributes[0].source_column == "raw.id"
+
+
+@pytest.mark.parametrize("kind", ["label", "fact"])
+@pytest.mark.parametrize("name", ["gross.weight", 'gross"weight', "gross weight", "current_date"])
+def test_native_gooddata_columns_keep_their_raw_names(kind, name):
+    field = _direct_field(name)
+    field["expression"]["nonportable_dialects"].append(
+        {"dialect": "MAQL", "expression": f"{{{kind}/items.weight}}"}
+    )
+    convert = _convert_to_attribute if kind == "label" else _convert_to_fact
+    assert convert(field, "items").source_column == name
+
+
+def test_maql_does_not_override_an_ansi_calculation():
+    field = _direct_field("weight + 1")
+    field["name"] = "gross"
+    field["expression"]["nonportable_dialects"].append({"dialect": "MAQL", "expression": "{fact/items.gross}"})
+    with pytest.raises(ValueError, match="gross.*single column"):
+        _convert_to_fact(field, "items")
+
+
 def test_key_names_use_unambiguous_case_insensitive_matches():
     model = {
         "name": "shop",
@@ -583,8 +678,38 @@ def test_key_names_use_unambiguous_case_insensitive_matches():
     assert reference.target.id == "attr.customer.Id"
     assert [key.id for key in customer.grain] == ["attr.customer.Id"]
     model["datasets"][1]["fields"].append(_direct_field("iD"))
-    with pytest.raises(ValueError, match="Ambiguous field reference"):
-        ossie_to_gooddata(model)
+    sales, customer = ossie_to_gooddata(model).ldm.datasets
+    assert sales.references[0].sources[0].target.id == "attr.customer.Id"
+    assert [key.id for key in customer.grain] == ["attr.customer.Id"]
+
+
+@pytest.mark.parametrize("names", [("cust", "Cust"), ("maße", "masse"), ("masse", "maße")])
+@pytest.mark.parametrize("reverse_source", [False, True])
+@pytest.mark.parametrize("reverse_target", [False, True])
+@pytest.mark.parametrize("upper", [False, True])
+def test_reference_and_grain_use_first_declaration_per_dataset(names, reverse_source, reverse_target, upper):
+    ref = names[0].upper() if upper else names[1]
+
+    def fields(prefix, reverse):
+        items = [{**_direct_field(f"{prefix}_{i}"), "name": name} for i, name in enumerate(names)]
+        return items[::-1] if reverse else items
+
+    model = {
+        "name": "shop",
+        "datasets": [
+            {"name": "sales", "fields": fields("fk", reverse_source)},
+            {"name": "buyers", "fields": fields("pk", reverse_target), "primary_key": [ref]},
+        ],
+        "relationships": [
+            {"name": "r", "from": "sales", "to": "buyers", "from_columns": [ref], "to_columns": [ref]}
+        ],
+    }
+    sales, buyers = ossie_to_gooddata(model).ldm.datasets
+    reference = sales.references[0].sources[0]
+    assert reference.column == ("fk_1" if reverse_source else "fk_0")
+    assert reference.target.id == f"attr.buyers.{names[int(reverse_target)]}"
+    assert [key.id for key in buyers.grain] == [reference.target.id]
+    assert [a.source_column for a in buyers.attributes] == ["pk_1" if reverse_target else "pk_0"]
 
 
 def test_primary_key_without_dimension_becomes_an_attribute():
@@ -603,15 +728,15 @@ def test_legacy_physical_relationship_keys_still_resolve():
     model = {
         "name": "shop",
         "datasets": [
-            {"name": "buyer", "fields": [{**_direct_field("raw_id", dimension={}), "name": "id"}]},
-            {"name": "orders", "fields": [{**_direct_field("raw_fk"), "name": "customer"}]},
+            {"name": "buyer", "fields": [{**_direct_field("Raw_ID", dimension={}), "name": "id"}]},
+            {"name": "orders", "fields": [{**_direct_field("Raw_FK"), "name": "customer"}]},
         ],
         "relationships": [
-            {"name": "buyer_link", "from": "orders", "to": "buyer", "from_columns": ["raw_fk"], "to_columns": ["raw_id"]}
+            {"name": "buyer_link", "from": "orders", "to": "buyer", "from_columns": ["Raw_FK"], "to_columns": ["Raw_ID"]}
         ],
     }
     source = ossie_to_gooddata(model).ldm.datasets[1].references[0].sources[0]
-    assert (source.column, source.target.id) == ("raw_fk", "attr.buyer.id")
+    assert (source.column, source.target.id) == ("Raw_FK", "attr.buyer.id")
 
 
 def test_reference_to_target_without_dimension_with_only_portable_sql():
@@ -628,3 +753,66 @@ def test_reference_to_target_without_dimension_with_only_portable_sql():
     sales, customer = ossie_to_gooddata(model).ldm.datasets
     assert sales.references[0].sources[0].target.id == "attr.Customer.CustomerKey"
     assert [attr.id for attr in customer.attributes] == ["attr.Customer.CustomerKey"]
+
+
+@pytest.mark.parametrize("key_first", [False, True])
+def test_key_over_a_dimension_column_uses_that_attribute(key_first):
+    fields = [{**_direct_field("cid"), "name": "id"}, {**_direct_field("cid", dimension={}), "name": "label"}]
+    model = {
+        "name": "shop",
+        "datasets": [
+            {"name": "sales", "fields": [{**_direct_field("c_fk"), "name": "cust"}]},
+            {"name": "customer", "primary_key": ["id"], "fields": fields if key_first else fields[::-1]},
+        ],
+        "relationships": [
+            {"name": "r", "from": "sales", "to": "customer", "from_columns": ["cust"], "to_columns": ["id"]}
+        ],
+    }
+    sales, customer = ossie_to_gooddata(model).ldm.datasets
+    assert [(s.column, s.target.id) for s in sales.references[0].sources] == [("c_fk", "attr.customer.label")]
+    assert [a.id for a in customer.attributes] == ["attr.customer.label"]
+    assert [g.id for g in customer.grain] == ["attr.customer.label"]
+    assert [f.id for f in customer.facts] == ["fact.customer.id"]
+
+
+def _keyless_target(**relationship):
+    return {
+        "name": "shop",
+        "datasets": [
+            {"name": "sales", "fields": [_direct_field("nation_fk")]},
+            {"name": "nation", "fields": [_direct_field("nation_key"), _direct_field("name")]},
+        ],
+        "relationships": [
+            {"name": "r", "from": "sales", "to": "nation", "from_columns": ["nation_fk"], "to_columns": ["nation_key"]}
+            | relationship
+        ],
+    }
+
+
+def test_target_without_primary_key_uses_the_joined_key_as_grain(recwarn):
+    nation = ossie_to_gooddata(_keyless_target()).ldm.datasets[1]
+    assert [item.id for item in nation.grain] == ["attr.nation.nation_key"]
+    assert not [w for w in recwarn if "GoodData references" in str(w.message)]
+
+
+def test_one_to_many_target_is_not_made_a_grain():
+    with pytest.warns(UserWarning, match="GoodData references point at the grain of 'nation', which is empty"):
+        nation = ossie_to_gooddata(_keyless_target(cardinality="OneToMany")).ldm.datasets[1]
+    assert nation.grain == []
+
+
+def test_target_joined_on_two_different_keys_gets_no_grain():
+    model = _keyless_target()
+    model["relationships"].append(
+        {"name": "by_name", "from": "sales", "to": "nation", "from_columns": ["nation_fk"], "to_columns": ["name"]}
+    )
+    with pytest.warns(UserWarning, match="GoodData references point at the grain of 'nation', which is empty"):
+        nation = ossie_to_gooddata(model).ldm.datasets[1]
+    assert nation.grain == []
+
+
+def test_reference_to_a_field_outside_the_grain_warns():
+    model = _keyless_target(to_columns=["name"])
+    model["datasets"][1]["primary_key"] = ["nation_key"]
+    with pytest.warns(UserWarning, match=r"joins on \['attr.nation.name'\]"):
+        ossie_to_gooddata(model)

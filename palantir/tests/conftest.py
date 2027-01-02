@@ -17,7 +17,7 @@
 
 """Shared fixtures for the Palantir converter test suite.
 
-Mirrors the harness in ontology/tests/conftest.py for the one test here that
+Mirrors the harness in ossie/python/tests/ontology/conftest.py for the one test here that
 runs the RelationalAI converter (tests/test_relationalai.py): snapshots carry
 the ASF license header, `relationalai` is pinned to an offline config, and no
 test may open a network connection.

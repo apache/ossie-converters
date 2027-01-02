@@ -185,6 +185,10 @@ public class PolarisImporter {
         return fields;
     }
 
+    static String quotedColumn(String name) {
+        return "\"" + name.replace("\"", "\"\"") + "\"";
+    }
+
     /**
      * Map a single Iceberg column to an Ossie field.
      */
@@ -198,8 +202,7 @@ public class PolarisImporter {
         field.setName(name);
         field.setDatatype(datatype);
 
-        // The expression is just the column name (direct mapping)
-        DialectExpression expr = new DialectExpression("ANSI_SQL", name);
+        DialectExpression expr = new DialectExpression("ANSI_SQL", quotedColumn(name));
         field.setExpressions(Collections.singletonList(expr));
 
         // Preserve the converter's existing temporal-role classification.

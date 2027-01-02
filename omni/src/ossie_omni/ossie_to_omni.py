@@ -44,9 +44,13 @@ from ._common import (
     instructions_of,
     is_simple_identifier,
     load_yaml,
+    omni_sql_to_ossie,
     ossie_expr_refs_to_omni,
     parse_source,
     pick_expression,
+    pick_expression_with_dialect,
+    sql_string_pattern,
+    sql_text_pattern,
     read_stash,
     require_str,
     safe_relative_path,
@@ -54,8 +58,9 @@ from ._common import (
     synonyms_of,
     topic_file,
     view_file,
-    write_stash,  # noqa: F401  (re-exported for symmetry in tests)
+    write_stash,
 )
+from .omni_to_ossie import _convert_relationship as _import_relationship
 from ._window import WindowUnmappable, function_name, over_to_window, split_over
 
 
@@ -87,6 +92,11 @@ _DOTTED_REF_RE = re.compile(
     r"(?<![\w.$])([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)(?![\w.])"
 )
 
+# Only match the entire operand of a simple aggregate. A quoted field
+# may itself contain dots and escaped quotes.
+_AGG_FIELD_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)\.([^\W\d][\w$]*|"(?:""|[^"])+")')
+
+
 # A bare identifier that is not a function name or the head of a dotted reference.
 _BARE_NAME_RE = re.compile(r"(?<![\w.$\"])([A-Za-z_]\w*)(?![\w.])(?!\s*\()")
 _WINDOW_ARG_KEYWORDS = {"ALL", "DISTINCT", "FALSE", "NULL", "TRUE"}
@@ -96,7 +106,6 @@ def _non_measure_window_arg(head, views, metric_names):
     """Why a window function's arguments are not all metrics, or None when they are.
     Omni reads a window measure's sql as a function over other measures, so only
     view-qualified metric names (or no argument, as in `RANK()`) map to `window:`."""
-    head = re.sub(r"'(?:''|[^'])*'", "''", head)  # string literals are not names
     if re.search(r"\(\s*\*\s*\)", head):
         return "'*' counts rows, not a measure"
     for m in _DOTTED_REF_RE.finditer(head):
@@ -141,6 +150,12 @@ def convert_ossie_to_omni(ossie_yaml_str, base_view=None, dialect=None):
     return _convert_model(root, base_view, dialect)
 
 
+def _join_projection(rel, stash, view_names):
+    left = [view_names[rel["from"]], rel["from_columns"]]
+    right = [view_names[rel["to"]], rel["to_columns"]]
+    return right + left if stash.get("relationship_type") == REL_ONE_TO_MANY else left + right
+
+
 def _convert_model(model, explicit_base_view, dialect):
     name = model.get("name", "<unnamed>")
     dataset_list = model.get("datasets", []) or []
@@ -177,6 +192,7 @@ def _convert_model(model, explicit_base_view, dialect):
     # canonical `views/<name>.view.yaml` layout.
     dims_by_view = {}
     view_paths = {}
+    views = {}
     for ds_name, ds in datasets.items():
         vname = view_names[ds_name]
         stashed_file = read_stash(ds).get("file")
@@ -188,13 +204,30 @@ def _convert_model(model, explicit_base_view, dialect):
         view, dim_names = _convert_dataset(ds, vname, view_names, dialect)
         files[view_paths[vname]] = dump_yaml(view)
         dims_by_view[vname] = dim_names
+        views[vname] = view
+
+    # Earlier imports saved the exact SQL without its modeled endpoints.
+    # Replay the same parser against the emitted dimensions so that reversed
+    # clauses, aliases and one_to_many use the same rules as a fresh import.
+    for index, rel in enumerate(relationships):
+        saved = read_stash(rel)
+        if "on_sql" not in saved or "imported_join" in saved:
+            continue
+        left, right = view_names[rel["from"]], view_names[rel["to"]]
+        if saved.get("relationship_type") == REL_ONE_TO_MANY:
+            left, right = right, left
+        original = _import_relationship(
+            dict(saved, join_from_view=left, join_to_view=right), index, views)
+        if original is not None:
+            saved["imported_join"] = _join_projection(original, saved, view_names)
+            write_stash(rel, saved)
 
     # Relationships: converted Ossie relationships in order, with any joins a
     # prior import could not map (they touch a query/extends view) reinserted
     # verbatim at their original positions.
     imported = "topics" in model_stash
     rel_entries = [
-        _convert_relationship(rel, view_names, imported) for rel in relationships
+        _convert_relationship(rel, view_names, dims_by_view, imported) for rel in relationships
     ]
     for item in sorted(model_stash.get("extra_relationships") or [],
                        key=lambda x: x.get("index", 0)):
@@ -285,6 +318,21 @@ def _convert_model(model, explicit_base_view, dialect):
     return files
 
 
+def _lookup_dimension(fields, key, scope, name):
+    matches = fields.get(key)
+    if not matches:
+        return None
+    if name in matches:
+        dimension = matches[name]
+    elif len(matches) == 1:
+        dimension = next(iter(matches.values()))
+    else:
+        raise ConversionError(f"{scope}: ambiguous field name '{name}'")
+    if dimension is None:
+        raise ConversionError(f"{scope}: field '{name}' has no usable expression")
+    return dimension
+
+
 def _convert_dataset(ds, vname, view_names, dialect):
     """Build one Omni view dict from an Ossie dataset. Returns (view, dims) where
     dims = {"cols": {column: dimension name}, "names": set of dimension names}
@@ -330,9 +378,11 @@ def _convert_dataset(ds, vname, view_names, dialect):
     dimensions = {}
     col_to_dim = {}
     field_to_dim = {}
+    declared = set()
     taken = set()
     for field in ds.get("fields", []) or []:
         fname = require_str(field, "name", f"{scope}: field")
+        declared.add(fname)
         fscope = f"field '{fname}'"
         dname = sanitize_name(fname, f"{scope}: field", taken)
         taken.add(dname.lower())
@@ -344,23 +394,41 @@ def _convert_dataset(ds, vname, view_names, dialect):
         dimensions[dname] = dim
         field_to_dim[fname] = dname
         if is_simple_identifier(expr):
-            col_to_dim[expr.strip()] = dname
+            # Legacy models can use a physical name. It only identifies a
+            # dimension when exactly one field reads that column.
+            col = expr.strip()
+            col_to_dim[col] = None if col in col_to_dim else dname
+
+    # Keys and join endpoints compare field names case-insensitively. In
+    # SQL, regular declarations fold to uppercase and delimited names stay exact.
+    key_fields = {}
+    sql_fields = {}
+    # A collision only matters when a reference needs the folded lookup.
+    for name in declared:
+        folded = name.casefold()
+        normalized = name.upper() if name.replace("$", "_").isidentifier() else name
+        key_fields.setdefault(folded, {})[name] = field_to_dim.get(name)
+        sql_fields.setdefault(normalized, {})[name] = field_to_dim.get(name)
 
     # primary_key: mark the matching dimension (creating a hidden one for a key
     # column no field covers); a composite key becomes the view-level
     # custom_compound_primary_key_sql list of field names -- restored verbatim
     # when a prior import stashed the original (`${view.field}`-form) list.
     pk = ds.get("primary_key") or []
-    if stash.get("custom_compound_primary_key_sql"):
+    raw_key = stash.get("custom_compound_primary_key_sql")
+    original_key = stash.get("imported_primary_key")
+    if raw_key and original_key is None:
+        # Legacy documents may use either dimension names or physical columns.
+        original_key = [omni_sql_to_ossie(str(c), vname)[0].strip() for c in raw_key]
+        if original_key == [col_to_dim.get(c, c) for c in pk]:
+            original_key = pk
+    if raw_key and original_key == pk:
         view["custom_compound_primary_key_sql"] = \
             stash["custom_compound_primary_key_sql"]
     elif pk:
         pk_dims = []
         for col in pk:
-            # A key entry is either a raw column some dimension covers, or
-            # already a dimension name (import resolves a computed dimension's
-            # key to its field name).
-            dname = col_to_dim.get(col) or (col if col in dimensions else None)
+            dname = _lookup_dimension(key_fields, col.casefold(), scope, col) or col_to_dim.get(col)
             if dname is None:
                 dname = sanitize_name(col, f"{scope}: primary key column", taken)
                 taken.add(dname.lower())
@@ -378,7 +446,8 @@ def _convert_dataset(ds, vname, view_names, dialect):
     if ds.get("unique_keys"):
         # A unique key that merely restates the primary key (the same columns,
         # in any order) is redundant, not lost.
-        extra = [k for k in ds["unique_keys"] if set(k) != set(pk)]
+        primary = {c.casefold() for c in pk}
+        extra = [k for k in ds["unique_keys"] if {c.casefold() for c in k} != primary]
         if extra:
             _warn(scope, "unique_keys have no Omni home; dropped")
 
@@ -393,7 +462,8 @@ def _convert_dataset(ds, vname, view_names, dialect):
         _warn(scope, "foreign-vendor nonportable_extensions dropped")
     return view, {"cols": col_to_dim, "names": set(dimensions),
                   "fields": field_to_dim,
-                  "declared": {f["name"] for f in ds.get("fields", []) or []}}
+                  "declared": declared,
+                  "keys": key_fields, "sql": sql_fields}
 
 
 def _convert_field(field, dname, expr, fscope):
@@ -451,7 +521,7 @@ def _convert_field(field, dname, expr, fscope):
     return dim
 
 
-def _convert_relationship(rel, view_names, imported=False):
+def _convert_relationship(rel, view_names, dims_by_view, imported=False):
     rname = rel.get("name", "<unnamed>")
     scope = f"relationship '{rname}'"
     from_cols = rel.get("from_columns") or []
@@ -482,11 +552,24 @@ def _convert_relationship(rel, view_names, imported=False):
         if key in stash:
             entry[key] = stash[key]
 
-    if "on_sql" in stash:
+    join = _join_projection(rel, stash, view_names)
+    if "on_sql" in stash and stash.get("imported_join", join) == join:
         entry["on_sql"] = stash["on_sql"]
-    else:
+    elif "join_from_view_as" in entry or "join_to_view_as" in entry:
+        # A self-join can use two different aliases of the same view.
+        left = entry.get("join_from_view_as") or from_view
+        right = entry.get("join_to_view_as") or to_view
         entry["on_sql"] = " AND ".join(
-            "${" + f"{from_view}.{fc}" + "} = ${" + f"{to_view}.{tc}" + "}"
+            "${" + f"{left}.{fc}" + "} = ${" + f"{right}.{tc}" + "}"
+            for fc, tc in zip(from_cols, to_cols)
+        )
+    else:
+        def endpoint(view, field):
+            dim = _lookup_dimension(dims_by_view[view]["keys"], field.casefold(), scope, field)
+            return f"${{{view}.{dim or field}}}"
+
+        entry["on_sql"] = " AND ".join(
+            f"{endpoint(from_view, fc)} = {endpoint(to_view, tc)}"
             for fc, tc in zip(from_cols, to_cols)
         )
     # Precedence: portable cardinality > stashed relationship_type > fresh
@@ -591,14 +674,14 @@ def _build_topic(model, base_vname, view_names, relationships):
     return topic
 
 
-def _dataset_metric_expression(expr, dims, scope):
+def _dataset_metric_expression(expr, dims, scope, dialect):
     """Bind unqualified declared fields to Omni dimensions, not source columns.
 
     Preserve SQL strings, comments and temporal syntax. Quoted field names are
     resolved before sanitization just like their unquoted counterparts.
     """
     identifier = r'(?:"(?:""|[^"])*"|[A-Za-z_]\w*)'
-    string = r"'(?:''|[^'])*'"
+    string = sql_string_pattern(dialect)
     trivia = r"(?:\s|--[^\n]*|/\*.*?\*/)*"
     typed_literal = rf"(?i:DATE|TIME|TIMESTAMP)\b{trivia}{string}"
     extract_prefix = rf"(?i:EXTRACT)\b{trivia}\({trivia}(?:{identifier}|{string}){trivia}(?i:FROM)\b"
@@ -660,13 +743,15 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
         _apply_metric_metadata(metric, measure)
         return own_view or stash.get("view") or resolve_base(), mname, measure
 
-    expr = pick_expression(metric.get("expression"), dialect, scope=scope)
+    expr, selected = pick_expression_with_dialect(metric.get("expression"), dialect, scope=scope)
     if expr is None:
         _warn(scope, "no usable SQL expression; dropping metric")
         return None
     sanitized_views = set(view_names.values())
     window = None
-    split = split_over(expr)
+    text = sql_text_pattern(selected)
+    masked = text.sub(lambda m: " " * len(m[0]), expr)
+    split = split_over(expr, masked)
     if split:
         head, body = split
         try:
@@ -674,7 +759,8 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
                       if own_view else None)
             window = over_to_window(body, own_view, sanitized_views, function_name(head),
                                     fields)
-            reason = _non_measure_window_arg(head, sanitized_views, metric_names or set())
+            reason = _non_measure_window_arg(text.sub(" ", head), sanitized_views,
+                                             metric_names or set())
             if reason:
                 window = None
                 raise WindowUnmappable(f"Omni window sql must reference measures, but {reason}")
@@ -682,15 +768,15 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
         except WindowUnmappable as exc:
             _warn(scope, f"window not mapped to Omni window parameters ({exc}); "
                          f"emitted as raw SQL")
-    elif re.search(r"\bOVER\s*\(", expr, re.IGNORECASE):
+    elif re.search(r"\bOVER\s*\(", masked, re.IGNORECASE):
         _warn(scope, "window is not a trailing OVER clause on one function call; "
                      "emitted as raw SQL, not Omni window parameters")
     if own_view:
-        expr = _dataset_metric_expression(expr, dims_by_view[own_view], scope)
+        expr = _dataset_metric_expression(expr, dims_by_view[own_view], scope, selected)
 
     referenced = {
         m.group(1)
-        for m in _DOTTED_REF_RE.finditer(expr)
+        for m in _DOTTED_REF_RE.finditer(text.sub(" ", expr))
         if m.group(1) in sanitized_views
     }
 
@@ -701,9 +787,9 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
         homes = referenced or {f.split(".")[0] for f in window.get("partition_by", [])} | {
             e["field"].split(".")[0] for e in window.get("order_by", [])}
         target = next(iter(homes)) if len(homes) == 1 else None
-        measure = {"sql": ossie_expr_refs_to_omni(expr, sanitized_views), "window": window}
+        measure = {"sql": ossie_expr_refs_to_omni(expr, sanitized_views, text), "window": window}
     m = None if window is not None else _AGG_CALL_RE.match(expr)
-    if m and _balanced(m.group(2)):
+    if m and _balanced(text.sub(" ", m.group(2))):
         func, inner = m.group(1).upper(), m.group(2).strip()
         distinct = re.match(r"(?i)^DISTINCT\s+(.+)$", inner, re.DOTALL)
         if func == "COUNT" and distinct:
@@ -712,23 +798,27 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
         if func == "COUNT" and inner == "*":
             measure, target = {"aggregate_type": "count"}, None
         else:
-            dotted = _DOTTED_REF_RE.fullmatch(inner)
+            dotted = _AGG_FIELD_RE.fullmatch(inner)
             if dotted and dotted.group(1) in sanitized_views:
                 # AGG(view.name): a structured measure on that view. `name` may be
                 # a modeled field (referenced as ${name}) or a raw column covered
                 # by a field; only an unmodeled name stays a raw column ref.
                 vname, ref = dotted.group(1), dotted.group(2)
-                dims = dims_by_view.get(vname) or {"cols": {}, "names": set()}
-                dim = dims["cols"].get(ref) or (ref if ref in dims["names"] else None)
-                measure = {"sql": "${" + dim + "}" if dim else ref,
-                           "aggregate_type": agg}
+                dims = dims_by_view[vname]
+                quoted = ref.startswith('"')
+                key = ref[1:-1].replace('""', '"') if quoted else ref.upper()
+                dim = _lookup_dimension(dims["sql"], key, scope, key if quoted else ref)
+                if not quoted:
+                    dim = dim or dims["cols"].get(ref)
+                raw = inner if quoted else ref
+                measure = {"sql": "${" + dim + "}" if dim else raw, "aggregate_type": agg}
                 target = vname
             elif not referenced:
                 # AGG over the base view's own columns (bare or computed).
                 measure = {"sql": inner, "aggregate_type": agg}
                 target = None
             elif len(referenced) == 1:
-                measure = {"sql": ossie_expr_refs_to_omni(inner, sanitized_views),
+                measure = {"sql": ossie_expr_refs_to_omni(inner, sanitized_views, text),
                            "aggregate_type": agg}
                 target = next(iter(referenced))
 
@@ -736,7 +826,7 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
         # Anything else (a ratio, a multi-view aggregate, window SQL) becomes a
         # raw-SQL measure; `view.col` references switch to `${view.col}` form.
         target = next(iter(referenced)) if len(referenced) == 1 else None
-        measure = {"sql": ossie_expr_refs_to_omni(expr, sanitized_views)}
+        measure = {"sql": ossie_expr_refs_to_omni(expr, sanitized_views, text)}
         if len(referenced) > 1:
             _warn(scope, f"expression spans views {sorted(referenced)}; emitted as a "
                          f"raw-SQL measure on the base view -- verify the join path")

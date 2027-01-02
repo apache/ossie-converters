@@ -28,10 +28,11 @@ import sys
 from pathlib import Path
 
 import yaml
+from pydantic import ValidationError
 
 from ossie import OssieSemanticModel
 from ossie_wisdom.converter_issues import ConverterIssueType
-from ossie_wisdom.ossie_to_wisdom import OssieToWisdomConverter
+from ossie_wisdom.ossie_to_wisdom import OssieToWisdomConverter, UnsupportedSourceError
 from ossie_wisdom.wisdom_to_ossie import WisdomToOssieConverter
 
 _ISSUE_REASON: dict[ConverterIssueType, str] = {
@@ -77,11 +78,39 @@ def _cmd_wisdom_to_ossie(args: argparse.Namespace) -> None:
     print(f"Written to {output_path}", file=sys.stderr)
 
 
+def _read_model(path: Path) -> OssieSemanticModel:
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (KeyError, AttributeError, IndexError) as exc:
+        # PyYAML can raise these for malformed boolean, timestamp, or numeric tags.
+        print(f"Error: cannot read {path}: invalid tagged scalar", file=sys.stderr)
+        raise SystemExit(1) from exc
+    except (OSError, yaml.YAMLError, ValueError) as exc:
+        print(f"Error: cannot read {path}: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    try:
+        return OssieSemanticModel.model_validate(raw, by_alias=True, by_name=False)
+    except ValidationError as exc:
+        errors = exc.errors(include_input=False, include_url=False)
+        loc, message = errors[0]["loc"], errors[0]["msg"]
+        if len(loc) > 3 and loc[0] == "datasets" and loc[2] == "source":
+            for error in errors:
+                detail = error["loc"]
+                if detail[:3] == loc[:3] and len(detail) > 4:
+                    loc, message = loc[:3] + detail[4:], error["msg"]
+                    break
+            else:
+                loc, message = loc[:3], "expected a non-empty string or a table source"
+        location = ".".join(map(str, loc)) or "document"
+        print(f"Error: {path}: {location}: {message}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+
 def _cmd_ossie_to_wisdom(args: argparse.Namespace) -> None:
     input_path = Path(args.input)
     output_path = Path(args.output)
 
-    document = OssieSemanticModel.model_validate(yaml.safe_load(input_path.read_text()))
+    document = _read_model(input_path)
     result = OssieToWisdomConverter().convert(document)
 
     _print_issues(result)
@@ -108,7 +137,11 @@ def main() -> None:
     if args.command == "wisdom-to-ossie":
         _cmd_wisdom_to_ossie(args)
     elif args.command == "ossie-to-wisdom":
-        _cmd_ossie_to_wisdom(args)
+        try:
+            _cmd_ossie_to_wisdom(args)
+        except UnsupportedSourceError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
 
 
 if __name__ == "__main__":

@@ -347,6 +347,11 @@ def pick_expression(ossie_expression, preferred=None, *, scope="expression"):
     translate a supported SQL alternative into the requested warehouse dialect
     or generic SQL.
     """
+    return pick_expression_with_dialect(ossie_expression, preferred, scope=scope)[0]
+
+
+def pick_expression_with_dialect(ossie_expression, preferred=None, *, scope="expression"):
+    """Return the emitted SQL and its dialect, including a verbatim ANSI fallback."""
     ossie_expression = ossie_expression or {}
     dialects = {
         d.get("dialect"): d.get("expression")
@@ -358,18 +363,20 @@ def pick_expression(ossie_expression, preferred=None, *, scope="expression"):
     if primary is not None:
         dialects["OSSIE_SQL_2026"] = primary
     expr = dialects.get(preferred) if preferred else primary
+    selected = preferred
     if expr is None:
         expr = dialects.get(DIALECT_ANSI)
+        selected = DIALECT_ANSI
     if expr is not None:
         if not isinstance(expr, str):
             raise ConversionError(
                 f"expression must be a string, got {type(expr).__name__}")
-        return expr
+        return expr, selected
 
     writer = (Dialect if not preferred or preferred in _PORTABLE_SQL_DIALECTS
               else _WAREHOUSE_SQL_DIALECTS.get(preferred))
     if writer is None:
-        return None
+        return None, None
     for dialect, reader in _SQL_DIALECT_READERS.items():
         candidate = dialects.get(dialect)
         if candidate is None:
@@ -394,10 +401,10 @@ def pick_expression(ossie_expression, preferred=None, *, scope="expression"):
                     "this expression.",
                     stacklevel=2,
                 )
-            return rendered
+            return rendered, preferred
         except SqlglotError:
             continue
-    return None
+    return None, None
 
 
 def synonyms_of(ai_context):
@@ -519,7 +526,21 @@ def has_timeframe_ref(sql):
     return bool(re.search(r"\$\{[^}]*\[[^\]]*\][^}]*\}", sql or ""))
 
 
-def ossie_expr_refs_to_omni(expr, view_names):
+# The same spans must be ignored when placing and when rewriting a measure.
+def sql_string_pattern(dialect):
+    # The warehouse readers allow a backslash to escape the next character.
+    # ANSI strings ending in a backslash still close at the following quote.
+    if dialect in _WAREHOUSE_SQL_DIALECTS:
+        return r"'(?:\\.|''|[^'\\])*'"
+    return r"'(?:''|[^'])*'"
+
+
+def sql_text_pattern(dialect):
+    return re.compile(sql_string_pattern(dialect) + r'|"(?:""|[^"])*"|--[^\r\n]*|/\*.*?\*/',
+                      re.DOTALL)
+
+
+def ossie_expr_refs_to_omni(expr, view_names, text_pattern=None):
     """Rewrite `view.column` references in an Ossie expression to Omni `${view.column}`
     form, for the known `view_names` only -- so a genuine schema-qualified table or
     an unrelated dotted token is left alone. Bare columns stay bare (raw columns
@@ -527,9 +548,10 @@ def ossie_expr_refs_to_omni(expr, view_names):
     if not view_names:
         return expr
 
+    text_pattern = text_pattern or sql_text_pattern(None)
+    views = "|".join(re.escape(v) for v in sorted(view_names, key=len, reverse=True))
     pattern = re.compile(
-        r"(?<![\w.$])(" + "|".join(re.escape(v) for v in sorted(view_names, key=len,
-                                                                reverse=True))
-        + r")\.([A-Za-z_][A-Za-z0-9_]*)(?![\w.])"
+        rf"({text_pattern.pattern})|(?<![\w.$])(?:{views})\.[A-Za-z_][A-Za-z0-9_]*(?![\w.])",
+        re.DOTALL,
     )
-    return pattern.sub(lambda m: "${" + m.group(1) + "." + m.group(2) + "}", expr)
+    return pattern.sub(lambda m: m[0] if m[1] else "${" + m[0] + "}", expr)

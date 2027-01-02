@@ -75,6 +75,8 @@ def convert_ossie_to_starburst(text, *, domain=None, skip_unsupported_metrics=Fa
     physical_sources = set()
     for dataset in model["datasets"]:
         name = dataset["name"]
+        if not isinstance(dataset["source"], str):
+            raise ConversionError(f"Dataset {name!r} requires a source string for Starburst export")
         relation = parse_source(dataset["source"])
         if name.casefold() in datasets or relation in physical_sources:
             raise ConversionError(
