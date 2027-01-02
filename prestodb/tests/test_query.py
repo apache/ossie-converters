@@ -216,13 +216,13 @@ def test_stored_quotes_in_model_dataset_key_and_metric():
 @pytest.fixture
 def identifier_checks(monkeypatch):
     calls = Counter()
-    original = query_module._is_regular
+    original = query_module._stored_key
 
     def record(name):
         calls[name] += 1
         return original(name)
 
-    monkeypatch.setattr(query_module, "_is_regular", record)
+    monkeypatch.setattr(query_module, "_stored_key", record)
     return calls
 
 
@@ -232,8 +232,7 @@ def test_portable_field_names_are_normalized_once_per_query(identifier_checks):
     measures = "AGG(e.sum_sal) AS pay, AGG(e.comm_count) AS commissions, AGG(m.sum_sal) AS manager_pay"
     sql = compile_query(model, f"SELECT {measures} {join}", "memory", "analytics")
     assert '"e"."sal" AS v0' in sql and '"e"."comm" AS v1' in sql and '"m"."sal" AS v2' in sql
-    # These fields are scanned for each measure but never used as aggregate
-    # arguments, so their checks count only stored-name normalization.
+    # Both aliases index the same dataset, sharing normalization within this query.
     assert identifier_checks["empno"] == identifier_checks["ename"] == 1
 
     with pytest.raises(ValueError, match="e.avg_sal"):
@@ -255,12 +254,21 @@ def test_portable_field_cache_preserves_spelling_and_dataset_scope():
     assert '"d"."NET PAY" AS v1' in sql
 
 
-def test_count_star_and_ansi_skip_portable_field_lookup(identifier_checks):
+def test_count_star_and_ansi_skip_portable_field_lookup(monkeypatch):
+    lookups = []
+    resolve = query_module.Relation.semantic_column
+
+    def record(self, ref, *args):
+        lookups.append(ref.sql())
+        return resolve(self, ref, *args)
+
+    monkeypatch.setattr(query_module.Relation, "semantic_column", record)
     model = OssieSemanticModel.from_ossie_yaml(SCOTT.read_text(encoding="utf-8"))
     assert "COUNT(*) FILTER" in compile_query(model, f"SELECT {COUNT} {JOIN}", "memory", "s")
     ansi = {"dialect": "ANSI_SQL", "expression": 'SUM("SaL")'}
     assert '"e"."sal" AS v0' in _compile_salary_metric({"nonportable_dialects": [ansi]}, "sal")
-    assert not identifier_checks
+    # Only the joins need semantic lookup. Neither measure resolves a portable argument.
+    assert lookups == ["e.deptno", "d.deptno"] * 2
 
 
 def test_ambiguous_metric_is_not_resolved_by_order():
@@ -314,3 +322,74 @@ def test_query_null_order(order, expected):
     model = OssieSemanticModel.from_ossie_yaml(SCOTT.read_text(encoding="utf-8"))
     query = f"SELECT e.job, {COUNT} {JOIN} GROUP BY e.job ORDER BY {order}"
     assert compile_query(model, query, "memory", "analytics").endswith(f"ORDER BY {expected};\n")
+
+
+@pytest.mark.parametrize("ref", ["strasse", "STRASSE", '"STRASSE"'])
+def test_semantic_references_keep_stored_spelling(ref):
+    dataset = {
+        "name": "Straße",
+        "source": "raw",
+        "primary_key": ["Straße"],
+        "fields": [{"name": "Straße", "expression": {"sql": "k"}}],
+        "metrics": [{"name": "Maße", "expression": {"sql": "SUM(strasse)"}}],
+    }
+    model = OssieSemanticModel.model_validate(
+        {"name": "Straße", "version": "0.3.0.dev0", "datasets": [dataset]}
+    )
+    statement = (
+        f'SELECT a.{ref}, AGG(a."MASSE") AS n FROM {ref}.{ref} a JOIN {ref}.{ref} b '
+        f'ON a.{ref} = b.{ref} GROUP BY a.{ref} ORDER BY a.{ref}'
+    )
+    sql = compile_query(model, statement, "memory", "s")
+    assert '"memory"."s"."Straße" AS "a"' in sql
+    assert '"a"."Straße" AS g0' in sql and '"a"."Straße" AS v1' in sql
+    assert 'ON "a"."Straße" = "b"."Straße"' in sql
+    assert "ORDER BY ranked.g0" in sql
+    assert compile_query(model, statement.replace('"MASSE"', "masse"), "memory", "s") == sql
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "detail"),
+    [
+        ("scott_model.", '"scott_model".', "expected dataset in model"),
+        (".emp ", '."emp" ', "unknown or ambiguous dataset"),
+        ("e.emp_count", 'e."emp_count"', "unknown or ambiguous dataset metric"),
+        ("e.deptno", 'e."deptno"', "unknown field"),
+        ("SELECT e.job", 'SELECT e."job"', "unknown field"),
+        ("GROUP BY e.job", 'GROUP BY e."job"', "unknown field"),
+        ("ORDER BY e.job", 'ORDER BY e."job"', "unknown field"),
+    ],
+)
+def test_quoted_semantic_references_are_exact(old, new, detail):
+    model = OssieSemanticModel.from_ossie_yaml(SCOTT.read_text(encoding="utf-8"))
+    sql = f"SELECT e.job, {COUNT} {JOIN} GROUP BY e.job ORDER BY e.job"
+    assert compile_query(model, sql.replace(old, new.upper()), "memory", "s")
+    with pytest.raises(ValueError, match=detail):
+        compile_query(model, sql.replace(old, new), "memory", "s")
+
+
+def test_ambiguous_grouping_field_is_not_resolved_by_order():
+    doc = yaml.safe_load(SCOTT.read_text(encoding="utf-8"))
+    emp = next(ds for ds in doc["datasets"] if ds["name"] == "emp")
+    emp["fields"].extend([
+        {"name": "Straße", "expression": {"sql": "sal"}},
+        {"name": "STRASSE", "expression": {"sql": "comm"}},
+    ])
+    for _ in range(2):
+        model = OssieSemanticModel.model_validate(doc)
+        with pytest.raises(ValueError, match="ambiguous field"):
+            compile_query(model, f"SELECT {COUNT} {JOIN} GROUP BY e.strasse", "a", "b")
+        emp["fields"].reverse()
+
+
+def test_irregular_grouping_name_requires_quotes_and_exact_spelling():
+    doc = yaml.safe_load(SCOTT.read_text(encoding="utf-8"))
+    emp = next(ds for ds in doc["datasets"] if ds["name"] == "emp")
+    emp["fields"].append({"name": "$PRICE", "expression": {"sql": "sal"}})
+    model = OssieSemanticModel.model_validate(doc)
+    prefix = f"SELECT {COUNT} {JOIN} GROUP BY e."
+    assert '"e"."$PRICE" AS g0' in compile_query(model, prefix + '"$PRICE"', "a", "b")
+    with pytest.raises(ValueError, match="regular or quoted"):
+        compile_query(model, prefix + "$PRICE", "a", "b")
+    with pytest.raises(ValueError, match="unknown field"):
+        compile_query(model, prefix + '"$price"', "a", "b")

@@ -18,7 +18,8 @@
 """Compile a grouped AGG query over two exported dataset views to PrestoDB."""
 
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, cached_property
+from typing import Callable
 from unicodedata import category
 
 import sqlglot
@@ -60,6 +61,21 @@ class Relation:
     dataset: OssieDataset
     alias: str
     fields: dict[str, str]
+    stored_key: Callable[[str], str]
+
+    @cached_property
+    def semantic_fields(self):
+        result = {}
+        for name in self.fields.values():
+            result.setdefault(self.stored_key(name), []).append(name)
+        return result
+
+    def semantic_column(self, ref, context=""):
+        matches = self.semantic_fields.get(_reference_key(ref.this), ())
+        if len(matches) != 1:
+            reason = "ambiguous" if matches else "unknown"
+            raise QueryError(f"{context}{reason} field {ref.sql()}")
+        return self.column(matches[0])
 
     def column(self, name):
         if name.lower() not in self.fields:
@@ -103,19 +119,20 @@ class Relation:
         )
 
 
-def _relation(table, model):
+def _relation(table, model, stored_key):
     if not isinstance(table, exp.Table) or not isinstance(table.this, exp.Identifier):
         raise QueryError("expected a model.dataset relation")
     _only(table, "this", "db", "alias")
     if table.args.get("alias"):
         _only(table.args["alias"], "this")
-    if table.db.lower() != model.name.lower():
+    if not table.db or _reference_key(table.args["db"]) != stored_key(model.name):
         raise QueryError(f"expected dataset in model {model.name!r}")
-    found = [ds for ds in model.datasets if ds.name.lower() == table.name.lower()]
+    key = _reference_key(table.this)
+    found = [ds for ds in model.datasets if stored_key(ds.name) == key]
     if len(found) != 1:
         raise QueryError(f"unknown or ambiguous dataset {table.name!r}")
     ds = found[0]
-    return Relation(ds, table.alias_or_name, _index(f.name for f in ds.fields or ()))
+    return Relation(ds, table.alias_or_name, _index(f.name for f in ds.fields or ()), stored_key)
 
 
 def _owner(ref, relations):
@@ -137,7 +154,7 @@ def _condition(node, relations):
     lhs, rhs = _owner(left, relations), _owner(right, relations)
     if lhs is rhs:
         raise QueryError("each join equality must reference both relations")
-    return f"{lhs.column(left.name)} = {rhs.column(right.name)}"
+    return f"{lhs.semantic_column(left)} = {rhs.semantic_column(right)}"
 
 
 # OssieExpression.g4 IDENTIFIER. SQL parser keywords and token boundaries
@@ -152,12 +169,21 @@ def _is_regular(name: str) -> bool:
     return all(char in "_$" or category(char) in _CONTINUATION for char in name[1:])
 
 
-def _portable_field_key(name: str) -> str:
+def _stored_key(name: str) -> str:
     return name.upper() if _is_regular(name) else name
 
 
-def _metric(ref, owner, portable_key):
-    matches = [m for m in owner.dataset.metrics or () if m.name.lower() == ref.name.lower()]
+def _reference_key(identifier: exp.Identifier) -> str:
+    if identifier.quoted:
+        return identifier.name
+    if not _is_regular(identifier.name):
+        raise QueryError(f"expected a regular or quoted identifier: {identifier.sql()}")
+    return identifier.name.upper()
+
+
+def _metric(ref, owner):
+    key = _reference_key(ref.this)
+    matches = [m for m in owner.dataset.metrics or () if owner.stored_key(m.name) == key]
     if len(matches) != 1:
         raise QueryError(f"unknown or ambiguous dataset metric {ref.sql()}")
     metric = matches[0]
@@ -176,18 +202,14 @@ def _metric(ref, owner, portable_key):
         return metric, "COUNT", None
     if not isinstance(arg, exp.Column) or len(arg.parts) != 1 or not isinstance(arg.this, exp.Identifier):
         raise QueryError(f"{ref.sql()}: expected an unqualified declared field in the aggregate")
-    name = arg.name
     if dialect == "OSSIE_SQL_2026":
-        if not arg.this.quoted and not _is_regular(name):
+        if not arg.this.quoted and not _is_regular(arg.name):
             raise QueryError(f"{ref.sql()}: expected a regular or quoted field name in the aggregate")
-        key = name if arg.this.quoted else name.upper()
-        fields = [f for f in owner.dataset.fields or () if portable_key(f.name) == key]
-        if not fields:
-            raise QueryError(f"{ref.sql()}: unknown field {arg.sql()}")
-        if len(fields) > 1:
-            raise QueryError(f"{ref.sql()}: ambiguous field {arg.sql()}")
-        name = fields[0].name
-    return metric, formula.sql_name(), owner.column(name)
+        value = owner.semantic_column(arg, f"{ref.sql()}: ")
+    else:
+        # The ANSI fallback binds directly to case-insensitive Presto view columns.
+        value = owner.column(arg.name)
+    return metric, formula.sql_name(), value
 
 
 def compile_query(model: OssieSemanticModel, sql: str, catalog: str, schema: str) -> str:
@@ -216,8 +238,9 @@ def _compile(model, select, prefix):
     join_type = (join.side or join.kind or "INNER").upper()
     if join_type not in ("INNER", "LEFT", "RIGHT", "FULL") or join.args.get("on") is None:
         raise QueryError("expected an INNER, LEFT, RIGHT or FULL equijoin with ON")
-    left = _relation(select.args["from_"].this, model)
-    right = _relation(join.this, model)
+    stored_key = cache(_stored_key)
+    left = _relation(select.args["from_"].this, model, stored_key)
+    right = _relation(join.this, model, stored_key)
     relations = {r.alias.lower(): r for r in (left, right)}
     if len(relations) != 2:
         raise QueryError("give the two relations distinct aliases")
@@ -228,15 +251,12 @@ def _compile(model, select, prefix):
     if group:
         _only(group, "expressions")
         for key in group.expressions:
-            field = _owner(key, relations).column(key.name)
+            field = _owner(key, relations).semantic_column(key)
             groups.setdefault(field, f"g{len(groups)}")
     inner = [f"{col} AS {name}" for col, name in groups.items()]
     owners = {}
     outputs = []
     names = set()
-    # Share normalization across metrics and aliases for this query only.
-    # Field matching still belongs to the measure's dataset.
-    portable_key = cache(_portable_field_key)
     for item in select.expressions:
         expr = item.unalias()
         name = item.alias_or_name
@@ -244,7 +264,7 @@ def _compile(model, select, prefix):
             raise QueryError("give each output a distinct name and each AGG an explicit alias")
         names.add(name.lower())
         if isinstance(expr, exp.Column):
-            col = _owner(expr, relations).column(expr.name)
+            col = _owner(expr, relations).semantic_column(expr)
             if col not in groups:
                 raise QueryError(f"{col} must be in GROUP BY")
             result = groups[col]
@@ -254,7 +274,7 @@ def _compile(model, select, prefix):
             _only(expr, "this")
             ref = expr.this
             rel = _owner(ref, relations)
-            metric, aggregate, value = _metric(ref, rel, portable_key)
+            metric, aggregate, value = _metric(ref, rel)
             marker = owners.setdefault(rel.alias.lower(), f"take{len(owners)}")
             operand = "*"
             if value:
@@ -290,7 +310,7 @@ def _compile(model, select, prefix):
             if isinstance(ref, exp.Column) and len(ref.parts) == 1 and ref.name.lower() in names:
                 sort = quote(ref.name)
             else:
-                col = _owner(ref, relations).column(ref.name)
+                col = _owner(ref, relations).semantic_column(ref)
                 if col not in groups:
                     raise QueryError("ORDER BY must reference an output alias or a grouped field")
                 sort = "ranked." + groups[col]

@@ -161,8 +161,9 @@ other shapes, including raw aggregates, WHERE, additional joins, HAVING,
 distinct aggregates and model-scoped formulas. Dataset views expose rows; a
 user writing their own JOIN and SUM remains responsible for its grain.
 
-In portable metrics, regular field names follow the Ossie identifier grammar
-and fold to uppercase. Quoted references match the normalized name exactly.
+In semantic queries and portable metrics, regular model, dataset, field and
+metric names fold to uppercase. Quoted references match the normalized name
+exactly. The ANSI metric fallback still uses case-insensitive view names.
 For example, use `SUM("SELECT")` for a field named `select` and `SUM("$price")`
 for `$price`, since a dollar sign cannot start a regular identifier.
 

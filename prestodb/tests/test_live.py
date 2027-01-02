@@ -601,3 +601,26 @@ def test_joined_sum_keys_outer_groups_and_bad_data(database, tmp_path):
     query(f"INSERT INTO {db}.raw_orders VALUES (1, 1, DECIMAL '5.00')")
     with pytest.raises(PrestoQueryError, match="orders: NULL or duplicate primary key"):
         metric_query(query, tmp_path, model, schema, f"SELECT {metrics} {inner_join}")
+
+
+def test_unicode_semantic_references_bind_the_exported_column(database, tmp_path):
+    query, schema = database
+    raw = f"memory.{schema}.raw_orders"
+    query(f"CREATE TABLE {raw} AS SELECT * FROM (VALUES (1, 17), (2, 31)) AS t(k, amount)")
+    dataset = {
+        "name": "Straße",
+        "source": raw,
+        "primary_key": ["id"],
+        "fields": [
+            {"name": "id", "expression": {"sql": "k"}},
+            {"name": "Größe", "expression": {"sql": "amount"}},
+        ],
+        "metrics": [{"name": "Maße", "expression": {"sql": "SUM(grösse)"}}],
+    }
+    model = {"name": "demo", "version": "0.3.0.dev0", "datasets": [dataset]}
+    deploy_model(query, tmp_path, model, schema)
+    statement = (
+        'SELECT a.GRÖSSE, AGG(a.masse) AS n FROM demo.strasse a JOIN demo."STRASSE" b '
+        'ON a.grösse = b."GRÖSSE" GROUP BY a."GRÖSSE" ORDER BY a.grösse'
+    )
+    assert metric_query(query, tmp_path, model, schema, statement) == [[17, 17], [31, 31]]
