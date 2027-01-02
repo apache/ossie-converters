@@ -25,6 +25,7 @@ recognize the aggregation shapes that map to Lightdash's typed metrics.
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
@@ -360,6 +361,16 @@ def build_aggregation(
     if function is None:
         return None
     return f"{function}({inner})"
+
+
+def is_bigquery_column_name(column: str) -> bool:
+    """Check the character set for flexible column names."""
+    # https://cloud.google.com/bigquery/docs/schemas#flexible-column-names
+    return all(
+        ch.isalnum() or ch.isspace() or ch in "&%=+:'<>#|"
+        or unicodedata.category(ch) in {"Pc", "Pd", "Mn", "Mc", "Me"}
+        for ch in column
+    )
 
 
 def is_column_reference(expression: str) -> bool:
